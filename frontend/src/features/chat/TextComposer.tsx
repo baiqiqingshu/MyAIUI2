@@ -1,4 +1,4 @@
-import { Globe, SearchCheck, Send, Square } from 'lucide-react'
+import { SearchCheck, Send, Square } from 'lucide-react'
 import clsx from 'clsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Textarea } from '../../components/ui'
@@ -13,7 +13,7 @@ export interface TextComposerProps {
   onChange: (value: string) => void
   onSend: () => void
   disabled?: boolean
-  /** 只限制普通模型对话；云端检索不依赖浏览器里配置服务商/模型。 */
+  /** 普通对话与云端检索都需要当前助手绑定可用文本模型。 */
   modelUnavailable?: boolean
   cloudEnabled: boolean
   onCloudChange: (enabled: boolean) => void
@@ -47,8 +47,6 @@ export function TextComposer({
 
   // 发送/停止按钮只看当前话题的会话：别的话题在生成不阻塞这里。
   const generating = useChatStore((s) => s.sessions[s.activeTopicId]?.generating ?? false)
-  const searchEnabled = useChatStore((s) => s.searchEnabled)
-  const setSearchEnabled = useChatStore((s) => s.setSearchEnabled)
   const stop = useChatStore((s) => s.stop)
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -68,7 +66,7 @@ export function TextComposer({
   const currentModelId = usableModels.some((m) => m.ID === assistant?.ModelID)
     ? (assistant?.ModelID ?? '')
     : ''
-  const canSend = !generating && !disabled && (cloudEnabled || !modelUnavailable) && value.trim().length > 0
+  const canSend = !generating && !disabled && !modelUnavailable && value.trim().length > 0
 
   const lockTextSelection = (locked: boolean) => {
     if (locked) {
@@ -162,7 +160,7 @@ export function TextComposer({
       ModelID: model.ID,
       Temperature: assistant.Temperature,
       TemperatureSet: assistant.TemperatureSet,
-      WebSearchDefault: assistant.WebSearchDefault,
+      WebSearchDefault: false,
     }
     void appApi
       .SaveAssistant(input)
@@ -207,29 +205,13 @@ export function TextComposer({
           />
           <button
             type="button"
-            className={clsx('search-toggle', searchEnabled && 'is-on')}
-            title="开启后，向模型请求中写入联网搜索参数（由模型服务决定是否生效）"
-            aria-pressed={searchEnabled}
-            onClick={() => {
-              if (!searchEnabled) onCloudChange(false)
-              setSearchEnabled(!searchEnabled)
-            }}
-          >
-            <Globe size={13} />
-            联网
-          </button>
-          <button
-            type="button"
             className={clsx('search-toggle', cloudEnabled && 'is-on')}
             title={window.go
               ? '云端检索仅在 Web 浏览器版可用，桌面版不会外发'
-              : '显式云端检索：预览并确认公开查询后，由部署端 TinyFish 与检索模型处理（产生费用）'}
+              : '显式云端检索：预览并确认公开查询后，由 TinyFish 与当前文本模型处理'}
             aria-pressed={cloudEnabled}
-            disabled={!!window.go || !!disabled || generating}
-            onClick={() => {
-              if (!cloudEnabled) setSearchEnabled(false)
-              onCloudChange(!cloudEnabled)
-            }}
+            disabled={!!window.go || !!disabled || !!modelUnavailable || generating}
+            onClick={() => onCloudChange(!cloudEnabled)}
           >
             <SearchCheck size={13} />
             云端检索
@@ -254,10 +236,8 @@ export function TextComposer({
             {window.go
               ? '云端检索仅支持 Web 浏览器版 · 仅支持纯文本'
               : cloudEnabled
-                ? '云端检索：发送前确认公开问题和访问码；仅外发查询，不外发聊天历史 · 将产生服务费用'
-                : searchEnabled
-              ? '已开启联网：将向模型请求写入联网搜索参数（是否生效由模型服务决定） · 仅支持纯文本，图片/文件粘贴会被拒绝'
-              : '仅支持纯文本，图片/文件粘贴会被拒绝 · Enter 发送 / Shift+Enter 换行'}
+                ? '云端检索：发送前确认公开问题；仅外发查询与检索摘要，不外发聊天历史 · 将产生服务费用'
+                : '仅支持纯文本，图片/文件粘贴会被拒绝 · Enter 发送 / Shift+Enter 换行'}
           </span>
           {generating ? (
             <Button variant="secondary" onClick={stop} title="停止生成">

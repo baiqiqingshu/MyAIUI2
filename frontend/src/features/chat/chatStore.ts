@@ -62,15 +62,10 @@ interface ChatState {
   sessions: Record<string, SessionState>
   /** 正在生成的话题 ID 列表（话题树的“生成中”标记等消费） */
   runningTopicIds: string[]
-  /** 联网开关：输入区状态，全局单值不随话题；语义＝向模型请求写入联网参数 */
-  searchEnabled: boolean
 
   setTopic: (topicId: string) => void
-  setSearchEnabled: (enabled: boolean) => void
-  /** 切换助手时把联网开关重置为助手默认值 */
-  syncSearchDefault: (enabled: boolean) => void
-  /** cloudAccessCode is captured for this run only; never persisted or sent to the selected model. */
-  send: (text: string, cloudAccessCode?: string) => Promise<boolean>
+  /** 第二个参数为 true 时走显式联网检索；查询与摘要之外不发送聊天历史。 */
+  send: (text: string, cloud?: boolean) => Promise<boolean>
   stop: () => void
   regenerate: (assistantMessageId: string) => Promise<boolean>
   /** 编辑用户消息并作为兄弟变体重新发送 */
@@ -221,7 +216,7 @@ interface TurnRunBase {
 }
 
 type TurnRun = TurnRunBase & (
-  | { kind: 'cloud'; cloudAccessCode: string }
+  | { kind: 'cloud'; provider: ProviderDTO; model: ModelDTO }
   | { kind: 'model'; assistant: AssistantDTO; provider: ProviderDTO; model: ModelDTO }
 )
 
@@ -233,8 +228,8 @@ interface TurnOutcome {
 }
 
 /** 单轮生成：逐增量写入对应话题会话的 stream + 节流快照，返回最终片段与状态。 */
-async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<TurnOutcome> {
-  const { topicId, message, history, userText, webSearch } = run
+async function generateOnce(run: TurnRun): Promise<TurnOutcome> {
+  const { topicId, message, history, userText } = run
   const signal = run.controller.signal
 
   let latest: MessagePart[] = []
@@ -252,8 +247,8 @@ async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<Turn
   try {
     if (run.kind === 'cloud') {
       publish([{ type: 'text', text: `${CLOUD_LABEL}\n\n正在检索…` }])
-      // Do not pass history, selected-model credentials, or the native-web-search toggle.
-      publish(await runCloudResearch(userText, run.cloudAccessCode, signal))
+      // Do not pass chat history or the assistant's system prompt; only the confirmed query and evidence.
+      publish(await runCloudResearch(userText, run.provider, run.model, signal))
     } else if (run.model.Modality === 'image') {
       const part = await runImageGeneration({ provider: run.provider, model: run.model, prompt: userText, signal })
       publish([part])
@@ -264,7 +259,6 @@ async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<Turn
         assistant: run.assistant,
         history,
         userText,
-        webSearch,
         signal,
         onParts: publish,
       })
@@ -303,11 +297,8 @@ async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<Turn
 /** 执行一轮：生成 → FinishTurn → 更新对应话题会话。由 send/regenerate/editAndResend 触发，不阻塞输入。 */
 async function executeTurn(run: TurnRun) {
   const { topicId, runId, message, controller } = run
-  // 联网开关在发送那一刻取值：webSearch＝向模型请求写入联网参数（图像模型不适用）。
-  const webSearch = run.kind === 'model' &&
-    useChatStore.getState().searchEnabled && run.model.Modality !== 'image'
 
-  const outcome = await generateOnce({ ...run, webSearch })
+  const outcome = await generateOnce(run)
 
   if (aborts.get(topicId) === controller) aborts.delete(topicId)
 
@@ -404,7 +395,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   activeTopicId: '',
   sessions: {},
   runningTopicIds: [],
-  searchEnabled: false,
 
   setTopic(topicId) {
     if (get().activeTopicId === topicId) return
@@ -417,15 +407,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     void loadTree(topicId, seq)
   },
 
-  setSearchEnabled(enabled) {
-    set({ searchEnabled: enabled })
-  },
-
-  syncSearchDefault(enabled) {
-    set({ searchEnabled: enabled })
-  },
-
-  async send(text, cloudAccessCode) {
+  async send(text, cloud = false) {
     const trimmed = text.trim()
     const topicId = get().activeTopicId
     const session = sessionOf(topicId)
@@ -442,15 +424,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       ui.showToast('当前停在用户消息上：请用它的「编辑并重新发送」，或在分支面板选择其它节点', 'info')
       return false
     }
-    if (cloudAccessCode !== undefined) {
-      if (window.go || !cloudAccessCode.trim() || trimmed.length > 500 ||
+    if (cloud) {
+      if (window.go || !trimmed || trimmed.length > 500 ||
         /[\u0000-\u001f\u007f]/.test(trimmed)) {
-        ui.showToast('云端检索仅支持 Web 上的简短公开问题，需要访问码', 'error')
+        ui.showToast('云端检索仅支持 Web 上的简短公开问题', 'error')
         return false
       }
     }
-    const target = cloudAccessCode === undefined ? resolveTarget() : null
-    if (cloudAccessCode === undefined && !target) return false
+    const target = resolveTarget()
+    if (!target) return false
+    if (cloud && target.model.Modality === 'image') {
+      ui.showToast('云端检索需要选择文本模型', 'error')
+      return false
+    }
 
     const runId = nextRunId(topicId)
     const controller = new AbortController()
@@ -460,7 +446,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     let turn: CloudTurnDTO
     let modelTurn: TurnDTO | undefined
     try {
-      if (cloudAccessCode !== undefined) {
+      if (cloud) {
         turn = await appApi.StartCloudTurn({
           TopicID: topicId,
           Title: ui.activeTopic()?.Title ?? '',
@@ -468,7 +454,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           ExpectedActiveNodeID: tail?.ID ?? '',
         })
       } else {
-        if (!target) throw new Error('没有可用模型')
         modelTurn = await appApi.StartTurn({
           TopicID: topicId,
           Title: ui.activeTopic()?.Title ?? '',
@@ -489,7 +474,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     if (controller.signal.aborted) {
       // 等待后端建占位期间被 stop：占位消息直接按取消收尾
-      await finishCancelled(turn.AssistantMessage.ID, cloudAccessCode !== undefined)
+      await finishCancelled(turn.AssistantMessage.ID, cloud)
       if (aborts.get(topicId) === controller) aborts.delete(topicId)
       if (isCurrentRun(topicId, runId)) {
         const seq = nextLoadSeq(topicId)
@@ -503,7 +488,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             {
               ...turn.AssistantMessage,
               Status: 'cancelled',
-              PartsJSON: cloudAccessCode !== undefined
+              PartsJSON: cloud
                 ? JSON.stringify([{ type: 'text', text: CLOUD_LABEL }])
                 : '[]',
             },
@@ -537,8 +522,13 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       userText: trimmed,
       controller,
     }
-    if (cloudAccessCode !== undefined) {
-      void executeTurn({ ...runBase, kind: 'cloud', cloudAccessCode })
+    if (cloud) {
+      void executeTurn({
+        ...runBase,
+        kind: 'cloud',
+        provider: target.provider,
+        model: target.model,
+      })
     } else if (modelTurn) {
       void executeTurn({
         ...runBase,

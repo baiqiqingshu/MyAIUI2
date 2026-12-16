@@ -88,7 +88,7 @@ const MODALITIES = new Set(['text', 'image'])
 const MESSAGE_STATUS = new Set(['pending', 'streaming', 'done', 'cancelled', 'error', 'interrupted'])
 const FINAL_STATUS = new Set(['done', 'cancelled', 'error'])
 const THEMES = new Set(['system', 'light', 'dark'])
-const SEARCH_SERVICES = new Set(['searxng'])
+const SEARCH_SERVICES = new Set(['searxng', 'tinyfish'])
 const TOPIC_FOLDER_ZONES = new Set(['', 'fav'])
 const RELAY_DISABLED: RelayStatusDTO = {
   Enabled: false,
@@ -780,6 +780,90 @@ function getSearchSettings(db: WebDb): SearchSettingsDTO {
   if (dto.MaxResults > MAX_SEARCH_RESULTS) dto.MaxResults = MAX_SEARCH_RESULTS
   dto.HasAPIKey = getSearchKey() !== ''
   return dto
+}
+
+interface TinyFishSearchItem {
+  title?: string
+  url?: string
+  snippet?: string
+  site_name?: string
+  date?: string
+}
+
+function responseErrorDetail(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { message?: unknown }
+      message?: unknown
+    }
+    const message = parsed.error?.message ?? parsed.message
+    return typeof message === 'string' ? trimErrText(message) : ''
+  } catch {
+    return ''
+  }
+}
+
+/** TinySearch 直连查询。TinyFish API 支持浏览器 CORS，密钥不经过部署端代理。 */
+async function searchTinyFish(query: string, apiKey: string, limit: number): Promise<SearchResultDTO[]> {
+  const endpoint = new URL('https://api.search.tinyfish.ai/')
+  endpoint.searchParams.set('query', query)
+  endpoint.searchParams.set('purpose', '为用户确认的公开问题寻找权威、可核验的来源')
+  const language = navigator.language?.split('-')[0] ?? ''
+  if (/^[a-z]{2}$/i.test(language)) endpoint.searchParams.set('language', language.toLowerCase())
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15_000)
+  let resp: Response
+  try {
+    resp = await fetch(endpoint.toString(), {
+      headers: { accept: 'application/json', 'X-API-Key': apiKey },
+      redirect: 'error',
+      signal: controller.signal,
+    })
+  } catch (err) {
+    throw new Error(`搜索失败：${trimErrText(fetchErrorText(err))}`)
+  } finally {
+    clearTimeout(timer)
+  }
+  const body = await resp.text().catch(() => '')
+  if (byteLen(body) > MAX_SEARCH_BYTES) throw new Error('搜索失败：搜索响应内容过大')
+  if (!resp.ok) {
+    const detail = responseErrorDetail(body)
+    if (resp.status === 401) throw new Error('搜索失败：TinyFish API Key 无效，请在「模型服务」页重新配置')
+    if (resp.status === 402 || resp.status === 429) {
+      throw new Error(`搜索失败：TinyFish 检索额度不足或已达上限${detail ? `：${detail}` : ''}`)
+    }
+    throw new Error(`搜索失败：TinyFish 返回状态码 ${resp.status}${detail ? `：${detail}` : ''}`)
+  }
+
+  let parsed: { results?: TinyFishSearchItem[] }
+  try {
+    const raw = JSON.parse(body) as unknown
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('bad')
+    parsed = raw as { results?: TinyFishSearchItem[] }
+  } catch {
+    throw new Error('搜索失败：TinyFish 返回的数据无法解析')
+  }
+
+  const results: SearchResultDTO[] = []
+  for (const item of parsed.results ?? []) {
+    if (results.length >= limit) break
+    let link: string
+    try {
+      link = validateExternalURL((item?.url ?? '').trim())
+    } catch {
+      continue
+    }
+    const snippetText = (item?.snippet ?? '').trim()
+    const date = (item?.date ?? '').trim()
+    results.push({
+      Title: (item?.title ?? '').trim() || link,
+      URL: link,
+      Snippet: date ? `${snippetText}（日期：${date}）` : snippetText,
+      Engine: (item?.site_name ?? '').trim() || 'TinyFish',
+    })
+  }
+  return results
 }
 
 // ---------------------------------------------------------------- 启动播种
@@ -2123,14 +2207,30 @@ export const webApi: AppApi = {
     mutateDb((db) => {
       const serviceID = input.ServiceID.trim() || DEFAULT_SEARCH_SERVICE
       validateEnum('搜索服务类型', serviceID, SEARCH_SERVICES)
+      const previous = getSearchSettings(db)
       let baseURL = input.BaseURL.trim()
-      if (baseURL) baseURL = normalizeBaseURL(baseURL)
-      else if (input.Enabled) throw new Error('启用联网搜索前请填写搜索服务地址')
+      if (serviceID === 'tinyfish') {
+        // TinySearch 使用固定的公开 API 端点，密钥由调用者保存在浏览器端。
+        baseURL = ''
+      } else if (baseURL) {
+        baseURL = normalizeBaseURL(baseURL)
+      } else if (input.Enabled) {
+        throw new Error('启用联网搜索前请填写搜索服务地址')
+      }
       let maxResults = input.MaxResults
       if (maxResults <= 0) maxResults = DEFAULT_MAX_RESULTS
       if (maxResults > MAX_SEARCH_RESULTS) throw new Error(`最大结果数不能超过 ${MAX_SEARCH_RESULTS}`)
+
+      const enteredKey = input.APIKey.trim()
+      const retainedKey = previous.ServiceID === serviceID ? getSearchKey() : ''
+      const nextKey = input.ClearAPIKey ? '' : enteredKey || retainedKey
+      if (serviceID === 'tinyfish' && input.Enabled && !nextKey) {
+        throw new Error('启用联网检索前请填写 TinyFish API Key')
+      }
       if (input.ClearAPIKey) setSearchKey('')
-      else if (input.APIKey.trim()) setSearchKey(input.APIKey)
+      else if (enteredKey) setSearchKey(enteredKey)
+      else if (previous.ServiceID !== serviceID) setSearchKey('')
+
       db.settings[SETTING_KEY_SEARCH] = JSON.stringify({
         Enabled: input.Enabled,
         ServiceID: serviceID,
@@ -2151,13 +2251,20 @@ export const webApi: AppApi = {
     if (!query) throw new Error('搜索关键词不能为空')
     validateTextLen('搜索关键词', query, MAX_QUERY_LEN)
     const settings = getSearchSettings(loadDb())
-    if (!settings.Enabled) throw new Error('联网搜索未启用')
-    if (!settings.BaseURL.trim()) throw new Error('请先配置搜索服务地址')
+    if (!settings.Enabled) throw new Error('联网检索服务未启用，请在「模型服务」页开启')
     let limit = input.Limit
     if (limit <= 0) limit = settings.MaxResults
     if (limit <= 0) limit = DEFAULT_MAX_RESULTS
     if (limit > MAX_SEARCH_RESULTS) limit = MAX_SEARCH_RESULTS
     const start = Date.now()
+    const apiKey = getSearchKey()
+
+    if (settings.ServiceID === 'tinyfish') {
+      if (!apiKey) throw new Error('请先在「模型服务」页配置 TinyFish API Key')
+      const results = await searchTinyFish(query, apiKey, limit)
+      return { Results: results, ElapsedMs: Date.now() - start }
+    }
+    if (!settings.BaseURL.trim()) throw new Error('请先配置搜索服务地址')
 
     let endpoint: URL
     try {
@@ -2168,7 +2275,6 @@ export const webApi: AppApi = {
     endpoint.searchParams.set('q', query)
     endpoint.searchParams.set('format', 'json')
     endpoint.searchParams.set('language', 'zh-CN')
-    const apiKey = getSearchKey()
     const headers: Record<string, string> = { accept: 'application/json' }
     if (apiKey) headers.authorization = `Bearer ${apiKey}`
 

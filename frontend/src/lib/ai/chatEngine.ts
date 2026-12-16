@@ -12,8 +12,6 @@ export interface ChatRunInput {
   assistant: AssistantDTO
   history: MessageDTO[] // 不含本轮
   userText: string
-  /** 为真时向模型请求写入联网搜索参数（模型 API 自带联网，是否生效由服务方决定） */
-  webSearch: boolean
   signal: AbortSignal
   onParts: (parts: MessagePart[]) => void
 }
@@ -56,7 +54,7 @@ function isAbort(error: unknown): boolean {
  * 取消、失败都以 Error 抛出（取消时 name='AbortError'），调用方据此写 cancelled/error 状态。
  */
 export async function runChat(input: ChatRunInput): Promise<MessagePart[]> {
-  const { provider, model, assistant, history, userText, webSearch, signal } = input
+  const { provider, model, assistant, history, userText, signal } = input
   if (signal.aborted) throw abortError()
 
   const parts: MessagePart[] = []
@@ -67,7 +65,7 @@ export async function runChat(input: ChatRunInput): Promise<MessagePart[]> {
 
   try {
     const result = streamText({
-      model: languageModelFor(provider, model, webSearch),
+      model: languageModelFor(provider, model),
       system: buildSystemPrompt(assistant.SystemPrompt),
       messages: buildMessages(history, userText),
       temperature: assistant.TemperatureSet ? assistant.Temperature : undefined,

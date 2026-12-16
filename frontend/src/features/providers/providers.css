@@ -269,6 +269,13 @@
   gap: var(--space-2);
 }
 
+.research-card__switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
 /* Relay 状态徽标：pill 形 pastel 底，运行=success、异常=danger、未启用=中性灰 */
 .relay-status {
   display: inline-flex;

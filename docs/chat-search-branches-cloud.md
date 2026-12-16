@@ -2,6 +2,8 @@
 
 日期：2026-12-16。依据当前代码评估，不依赖旧设计文档。
 
+> 后续实现变更：显式云端检索已改为**浏览器自持密钥**，不再使用 `/api/research` 服务端配置或访问码。用户在「模型服务」页配置 TinyFish API Key（仅存浏览器 localStorage），检索由浏览器直连 TinyFish，归纳复用当前助手绑定的文本模型；仅发送确认的查询与有限摘要，不发送聊天历史。`frontend/api/research.ts` 已退役为返回 410 的兼容占位。模型 API 内置联网参数注入及对应按钮/默认设置已下架。下文关于服务端环境变量、访问码和自动委派的内容保留为历史设计记录。
+
 ## 决策与实施顺序
 
 |需求|结论|交付|
@@ -28,7 +30,7 @@
 - 桌面检索：`internal/api/chat_search.go` 与 `internal/repository/chat_search_repository.go`；Web 检索：`frontend/src/bridge/web/webApi.ts`。共享契约在 `internal/api/dto.go`、`frontend/src/domain/dto.ts` 和 `frontend/src/bridge/appApi.ts`。
 - 入口、弹框和定位：`frontend/src/features/assistants/AssistantList.tsx`、`frontend/src/features/search/ChatSearchDialog.tsx`、`chatSearchNavigation.ts`、`frontend/src/app/uiStore.ts`、`frontend/src/features/chat/MessageList.tsx`。检索命中从非活动分支跳转会切换活动分支；目前没有只读的非活动分支预览。
 - 分支布局：`frontend/src/features/branches/BranchPanel.tsx`、`branches.css`；Go/Web 树构造也已改用迭代遍历。桌面端移除了过去的单话题 2000 条截断，使检索结果和树导航一致；超大话题依旧会增加查询、传输和渲染成本。
-- 云端原型：`frontend/api/research.ts`、`frontend/src/lib/ai/cloudResearch.ts`、`frontend/src/features/chat/chatStore.ts`、`ChatWorkspace.tsx`、`TextComposer.tsx` 和 `frontend/vite.devApiProxy.ts`。检索结果只在用户明确切换到「云端检索」、预览问题并输入访问码后请求云端。
+- 云端检索（当前实现）：`frontend/src/lib/ai/cloudResearch.ts`、`frontend/src/bridge/web/webApi.ts`、`frontend/src/features/providers/WebResearchCard.tsx`、`frontend/src/features/chat/chatStore.ts`、`ChatWorkspace.tsx` 和 `TextComposer.tsx`。检索结果只在用户明确切换到「云端检索」并确认公开问题后，由浏览器用本地 TinyFish Key 搜索、当前文本模型归纳；旧 `frontend/api/research.ts` 仅返回 410。
 
 ## 云端原型的启用条件
 

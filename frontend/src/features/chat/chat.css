@@ -513,7 +513,7 @@
   margin-bottom: 0;
 }
 
-/* 联网开关（模型 API 自带联网参数注入）；样式沿用原 search-toggle 命名 */
+/* 云端检索开关；样式沿用原 search-toggle 命名 */
 .search-toggle {
   display: inline-flex;
   align-items: center;

@@ -458,10 +458,9 @@
   align-items: stretch;
 }
 
+/* 弹框使用不透明实底，避免背后消息/列表文字透出造成内容重叠。 */
 .ui-modal {
-  background: var(--glass-bg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-lg);
@@ -507,9 +506,7 @@
 }
 
 .ui-drawer {
-  background: var(--glass-bg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  background: var(--bg-elevated);
   border-left: 1px solid var(--border);
   border-radius: var(--radius-xl) 0 0 var(--radius-xl);
   box-shadow: var(--shadow-lg);
@@ -563,8 +560,6 @@
 
 /* backdrop-filter 不支持时浮层回退为实色，保证可读 */
 @supports not (backdrop-filter: blur(1px)) {
-  .ui-modal,
-  .ui-drawer,
   .ui-toast {
     background: var(--bg-elevated);
   }

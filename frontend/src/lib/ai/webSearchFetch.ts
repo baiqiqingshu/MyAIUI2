@@ -1,4 +1,5 @@
-// 「模型 API 自带联网」：不改 SDK 的调用方式，只在发往模型服务的 JSON POST 体上注入联网参数。
+// 已停用：模型内置联网参数注入已下架，providerFactory 不再引入本模块。
+// 历史说明：「模型 API 自带联网」：不改 SDK 的调用方式，只在发往模型服务的 JSON POST 体上注入联网参数。
 // 链路：AI SDK → withWebSearchFetch(...) → createWailsFetch → Go Transport（前端始终不直连外网）。
 
 /**

@@ -8,7 +8,7 @@
 | --- | --- |
 | `frontend/vercel.json` | 以 `frontend/` 为项目根时的 Vercel 配置：`pnpm install` → `pnpm build:web` → 输出 `dist-web`；`framework: null` 按纯静态站托管。`ignoreCommand` 使与 `frontend/` 无关的提交（纯 Go 改动等）不触发部署 |
 | `frontend/api/proxy.ts` | 通用 HTTP 代理 Edge Function（`/api/proxy?url=<目标>`，Vercel 自动构建 `api/` 目录）。前端外联请求可经它同源中转（「模型服务 → 部署端中转」开关默认关，开启后生效），不受 provider CORS 策略限制；按主机名拦内网地址，可用环境变量 `PROXY_ALLOWED_HOSTS`（逗号分隔域名后缀）配置白名单 |
-| `frontend/api/research.ts` | Web 专用、显式确认后调用的 Node.js 云端检索函数（`POST /api/research`）；由部署端配置搜索和归纳模型凭据，不是通用转发，也不自动读取用户浏览器中的模型密钥。实现限制与完整方案见 [chat-search-branches-cloud.md](chat-search-branches-cloud.md) |
+| `frontend/api/research.ts` | 旧版服务端检索接口已退役，仅返回 `410 research-retired` 提示旧页面刷新；不再读取服务端密钥或代理检索请求。现方案见下方「显式云端检索」 |
 | `frontend/package.json` 的 `engines` | 声明 `node >=22.12.0`（Vite 8 要求），供 Vercel 选择 Node 版本 |
 
 ## 一次性设置
@@ -33,12 +33,15 @@ pnpm --dir frontend build:web     # → frontend/dist-web/index.html
 ## 注意
 
 - Web 版密钥明文存浏览器 localStorage、模型请求可经 `/api/proxy` 中转 provider（开关默认关）——与单文件版同一套取舍，部署到公网只是换了访问方式，安全性不变；但 URL 默认公网可达，建议在 Vercel 项目设置里按需开启 Deployment Protection（也可避免代理被第三方当公共转发滥用）。
-- 部署产物是「单个 index.html 静态站 + 一个 Edge 通用代理函数 + 一个 Node.js 检索函数」；聊天记录仍留在浏览器，本方案不提供远端同步。
+- 部署产物是「单个 index.html 静态站 + 一个 Edge 通用代理函数 + 一个已退役的检索函数」；聊天记录仍留在浏览器，本方案不提供远端同步。
+- 模型 API 内置联网参数注入已下架，输入框不再显示「联网」开关，助手也不再提供「默认联网」设置。
 
-## 显式云端检索（需额外配置）
+## 显式云端检索（浏览器自持密钥，无需 Vercel 环境变量）
 
-仅当获准使用云端检索时，部署者在 Vercel 的 **Environment Variables** 中单独设置 `TINYFISH_API_KEY`、`RESEARCH_MODEL_API_KEY`、`RESEARCH_MODEL_BASE_URL`、`RESEARCH_MODEL_ID` 和至少 16 字符的 `RESEARCH_ACCESS_KEY`。模型地址指向已批准的公开 HTTPS OpenAI-compatible 基址，例如 `https://api.openai.com/v1`；函数自动补 `/chat/completions`，模型需支持 JSON 格式回复。**不要**使用 `VITE_` 前缀、提交实际值或把用户本地 Token 自动上传到 Vercel。
+Web 端「云端检索」改为浏览器端显式流程，不需要在 Vercel 配置 `TINYFISH_*`、`RESEARCH_*` 或访问码：
 
-不开启这些变量时，接口拒绝执行，普通聊天照常工作。Web 用户开启「云端检索」后需查看并确认公开查询、输入访问码；检索仅上传已确认的查询，返回独立的检索 AI 答复及来源；桌面端没有此开关。开发服务器可模拟同源接口的拒绝路径，但真实成功路径需要部署者在授权环境下确认。
+1. 在「模型服务」页的「联网检索服务」卡片填写 TinyFish API Key 并启用。密钥只保存在当前浏览器 localStorage，由浏览器直连 `https://api.search.tinyfish.ai/`，不经过部署端函数，也不写入聊天记录。
+2. 为当前助手绑定可用的文本模型。云端检索确认外发后，仅将用户确认的公开问题发给 TinyFish，并将该问题和最多 5 条搜索摘要发给当前模型做归纳；不会发送聊天历史、系统提示词、附件或其它密钥。
+3. 在输入框开启「云端检索」，发送前查看并确认公开查询。桌面端仍不提供此开关。
 
-**公网付费接口上线前必须**启用 Deployment Protection，并配备跨实例持久化的身份/额度/并发控制。当前的共享访问码和进程内限额不足以支撑开放部署；不能把它们当成生产级鉴权或费用上限。普通 `/api/proxy` 的潜在滥用也应另行加固。自动工具委派、直接复用本地密钥尚未实现，不能从这一部署步骤推断已支持。
+该方案无需部署端密钥，但 TinyFish 与所选模型服务仍会收到必要数据并可能产生费用；公网开放部署前仍建议开启 Deployment Protection，并评估 `/api/proxy` 的滥用风险。旧 `/api/research` 已退役并返回 410，不再读取服务端凭据。

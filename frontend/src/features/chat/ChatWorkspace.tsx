@@ -31,14 +31,13 @@ export function ChatWorkspace(): ReactElement {
   const regenerate = useChatStore((s) => s.regenerate)
   const editAndResend = useChatStore((s) => s.editAndResend)
   const deleteMessages = useChatStore((s) => s.deleteMessages)
-  const syncSearchDefault = useChatStore((s) => s.syncSearchDefault)
   // 布局偏好：消息列铺满宽度开关（layoutStore 持久化，仅 UI 偏好）
   const chatFullWidth = useLayoutStore((s) => s.chatFullWidth)
   const setChatFullWidth = useLayoutStore((s) => s.setChatFullWidth)
 
   const assistant = assistants.find((a) => a.ID === activeAssistantId)
   const topic = topics.find((t) => t.ID === activeTopicId)
-  // 普通对话/重新生成需可用模型；Web 云端检索使用部署端独立配置。
+  // 普通对话、重新生成与显式检索归纳都需要当前助手绑定可用模型。
   const hasUsableModel = selectUsableModels(models, providers).length > 0
   const hasEnabledProvider = providers.some((p) => p.Enabled)
 
@@ -47,7 +46,6 @@ export function ChatWorkspace(): ReactElement {
   const [cloudEnabled, setCloudEnabled] = useState(false)
   const [confirmCloud, setConfirmCloud] = useState(false)
   const [publicQuery, setPublicQuery] = useState('')
-  const [accessCode, setAccessCode] = useState('')
   const [confirming, setConfirming] = useState(false)
   /* 批量管理态：勾选集合为「行首勾选 = 连带后代」展开后的 id 并集（含不可见分支节点）。 */
   const [selectMode, setSelectMode] = useState(false)
@@ -62,7 +60,6 @@ export function ChatWorkspace(): ReactElement {
   useEffect(() => {
     setDraft('')
     setConfirmCloud(false)
-    setAccessCode('')
     setPublicQuery('')
     setSelectMode(false)
     setCheckedSet(new Set())
@@ -70,8 +67,7 @@ export function ChatWorkspace(): ReactElement {
 
   useEffect(() => {
     setCloudEnabled(false)
-    syncSearchDefault(assistant?.WebSearchDefault ?? false)
-  }, [assistant?.ID, assistant?.WebSearchDefault, syncSearchDefault])
+  }, [assistant?.ID])
 
   const queryValid = publicQuery.trim().length > 0 && publicQuery.trim().length <= 500 &&
     !/[\u0000-\u001f\u007f]/.test(publicQuery.trim())
@@ -79,24 +75,22 @@ export function ChatWorkspace(): ReactElement {
     if (confirming) return
     setConfirmCloud(false)
     setPublicQuery('')
-    setAccessCode('')
   }
   const submitCloud = async () => {
-    if (confirming || !queryValid || !accessCode.trim()) return
+    if (confirming || !queryValid) return
     if (generating || !cloudEnabled || window.go || !activeTopicId) {
       closeCloudConfirm()
       return
     }
     setConfirming(true)
     try {
-      const started = await send(publicQuery.trim(), accessCode.trim())
+      const started = await send(publicQuery.trim(), true)
       if (started) {
         // A topic switch or new typing during StartCloudTurn must not erase that topic's draft.
         if (useUiStore.getState().activeTopicId === activeTopicId) {
           setDraft((current) => current.trim() === draft.trim() ? '' : current)
         }
         setConfirmCloud(false)
-        setAccessCode('')
         setPublicQuery('')
       }
     } finally {
@@ -218,7 +212,7 @@ export function ChatWorkspace(): ReactElement {
         empty={
           !activeTopicId ? (
             <EmptyState title="还没有话题" description="在左侧话题栏新建一个话题，然后开始对话。" />
-          ) : providerGuide && !cloudEnabled ? (
+          ) : providerGuide ? (
             <EmptyState
               icon={<PlugZap size={22} />}
               title={providers.length === 0 ? '还没有配置模型服务' : '没有可用的模型'}
@@ -239,8 +233,8 @@ export function ChatWorkspace(): ReactElement {
             <EmptyState
               title={cloudEnabled ? '开始云端检索' : '开始新的对话'}
               description={cloudEnabled
-                ? '输入公开问题后确认外发并填写检索访问码，无需配置本地模型。'
-                : '输入问题后按 Enter 发送；需要联网时可开启联网开关。'}
+                ? '输入公开问题后确认外发；使用当前文本模型归纳，需先在「模型服务」页配置并开启 TinyFish 联网检索。'
+                : '输入问题后按 Enter 发送；需要公开网络资料时可开启「云端检索」。'}
             />
           )
         }
@@ -248,7 +242,7 @@ export function ChatWorkspace(): ReactElement {
 
       <MessageDots scrollRef={scrollRef} />
 
-      {providerGuide && !cloudEnabled && activeTopicId && messages.length > 0 ? (
+      {providerGuide && activeTopicId && messages.length > 0 ? (
         <div className="chat-notice">
           <span>当前没有可用模型，无法继续发送。</span>
           <Button size="sm" onClick={openProviders}>
@@ -297,7 +291,6 @@ export function ChatWorkspace(): ReactElement {
           if (!text) return
           if (cloudEnabled) {
             setPublicQuery(text)
-            setAccessCode('')
             setConfirmCloud(true)
             return
           }
@@ -318,7 +311,7 @@ export function ChatWorkspace(): ReactElement {
           <div className="chat-cloud__actions">
             <Button onClick={closeCloudConfirm} disabled={confirming}>取消</Button>
             <Button variant="primary" loading={confirming}
-              disabled={!queryValid || !accessCode.trim() || generating || !cloudEnabled}
+              disabled={!queryValid || generating || !cloudEnabled}
               onClick={() => { void submitCloud() }}>
               确认外发并检索
             </Button>
@@ -326,7 +319,7 @@ export function ChatWorkspace(): ReactElement {
         }
       >
         <div className="chat-cloud">
-          <p>仅将下面确认的问题发送到部署端 TinyFish 检索服务；部署端归纳模型还会收到该问题和最多 5 条摘要。不会附上聊天历史、附件或本地模型密钥。服务会产生费用；仅可输入获准外发的公开问题。</p>
+          <p>仅将下面确认的问题发送到 TinyFish 检索服务；当前文本模型还会收到该问题和最多 5 条搜索摘要。不会附上聊天历史、系统提示词或附件。搜索与模型密钥均留在浏览器本地；服务会产生费用，仅可输入获准外发的公开问题。</p>
           <label className="chat-cloud__field">
             <span>公开查询（可编辑，最多 500 字）</span>
             <textarea
@@ -341,24 +334,7 @@ export function ChatWorkspace(): ReactElement {
             />
           </label>
           {!queryValid && <p className="chat-cloud__error" role="alert">请填写不超过 500 字的单行公开问题。</p>}
-          <label className="chat-cloud__field">
-            <span>部署端检索访问码（仅在本次请求中使用）</span>
-            <input
-              className="ui-input"
-              type="password"
-              value={accessCode}
-              onChange={(event) => setAccessCode(event.target.value)}
-              autoComplete="off"
-              disabled={confirming}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  void submitCloud()
-                }
-              }}
-            />
-          </label>
-          <p>若部署者未配置专用服务端密钥、访问码和受批准的 HTTPS 模型地址，检索会明确失败；不会改用普通聊天或「联网」模式。</p>
+          <p>若尚未配置 TinyFish API Key 或未启用联网检索，请先到「模型服务」页完成设置；检索失败不会改用普通聊天。</p>
         </div>
       </Modal>
     </div>

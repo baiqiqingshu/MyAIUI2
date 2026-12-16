@@ -76,7 +76,6 @@ function AssistantForm({ assistantId }: { assistantId: string }) {
     current?.TemperatureSet ? current.Temperature : TEMPERATURE_DEFAULT,
   )
   const [temperatureSet, setTemperatureSet] = useState(current?.TemperatureSet ?? false)
-  const [webSearchDefault, setWebSearchDefault] = useState(current?.WebSearchDefault ?? false)
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
@@ -142,7 +141,7 @@ function AssistantForm({ assistantId }: { assistantId: string }) {
       ModelID: model?.ID ?? '',
       Temperature: temperature,
       TemperatureSet: temperatureSet,
-      WebSearchDefault: webSearchDefault,
+      WebSearchDefault: false,
     }
     setSaving(true)
     try {
@@ -328,13 +327,6 @@ function AssistantForm({ assistantId }: { assistantId: string }) {
           </div>
         </Field>
 
-        <Field label="默认联网" hint="新建对话时是否默认开启联网搜索">
-          <Toggle
-            checked={webSearchDefault}
-            onChange={setWebSearchDefault}
-            label={webSearchDefault ? '开启' : '关闭'}
-          />
-        </Field>
       </Drawer>
 
       <ConfirmDialog

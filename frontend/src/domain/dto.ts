@@ -227,7 +227,7 @@ export interface StartTurnDTO {
   ModelModality: string
 }
 
-/** 云端检索仅建消息占位；访问码只交给本次请求，不进入 AppApi/持久层。 */
+/** 云端检索仅建消息占位；查询与访问密钥不进入持久层。 */
 export type StartCloudTurnDTO = Pick<StartTurnDTO, 'TopicID' | 'Title' | 'UserText'> & {
   /** 发送时界面活动路径末端的 ID；空话题为 ''，用于拒绝过期分支上的查询。 */
   ExpectedActiveNodeID: string
@@ -243,7 +243,7 @@ export interface TurnDTO {
   History: MessageDTO[]
 }
 
-/** 云端检索由部署端独立配置，不返回或依赖普通服务商/模型。 */
+/** 云端检索占位返回历史与本轮消息；归纳仍使用当前助手绑定的模型。 */
 export type CloudTurnDTO = Pick<TurnDTO, 'Topic' | 'UserMessage' | 'AssistantMessage' | 'History'>
 
 export interface StartAssistantMessageDTO {
