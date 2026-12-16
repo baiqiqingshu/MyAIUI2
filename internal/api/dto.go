@@ -272,6 +272,29 @@ type SearchResponseDTO struct {
 	ElapsedMs int64
 }
 
+// SearchChatHistory 只检索本地持久化消息的文本，与联网 Search 相互独立。
+type ChatHistorySearchInputDTO struct {
+	Query  string
+	Offset int
+	Limit  int
+}
+
+type ChatHistoryResultDTO struct {
+	AssistantID   string
+	AssistantName string
+	TopicID       string
+	TopicTitle    string
+	MessageID     string
+	Role          string
+	Snippet       string
+	CreatedAt     int64
+}
+
+type ChatHistorySearchResponseDTO struct {
+	Results []ChatHistoryResultDTO
+	HasMore bool
+}
+
 // ---------------------------------------------------------------- transport
 
 // ProviderRequestDTO 受限网络桥请求。RequestID 由前端生成（UUID v4）。

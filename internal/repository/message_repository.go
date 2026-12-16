@@ -9,9 +9,6 @@ import (
 	"myaiui2/internal/database"
 )
 
-// maxTopicMessages 单话题一次读取的消息上限：树模型下一次拿全量，避免分页把分支截断。
-const maxTopicMessages = 2000
-
 // Message 消息记录，parts_json 保存消息片段数组；ParentID 为空表示该话题的根节点。
 type Message struct {
 	ID, TopicID, ParentID, Role, Status, PartsJSON, ProviderID, ModelRemoteID string
@@ -86,9 +83,10 @@ func (r *MessageRepo) NextSortOrder(topicID string) (int, error) {
 	return next, nil
 }
 
-// ListByTopicAll 返回话题的整棵消息树（按 sort_order 升序，最多 maxTopicMessages 条）。
+// ListByTopicAll 返回话题的整棵消息树（按 sort_order 升序）。
+// 分支路径、删除和搜索命中定位都依赖完整父链；大话题会增加 Go 侧内存与查询成本。
 func (r *MessageRepo) ListByTopicAll(topicID string) ([]Message, error) {
-	rows, err := r.db.SQL().QueryContext(context.Background(), `SELECT `+messageColumns+` FROM messages WHERE topic_id = ? ORDER BY sort_order ASC LIMIT ?`, topicID, maxTopicMessages)
+	rows, err := r.db.SQL().QueryContext(context.Background(), `SELECT `+messageColumns+` FROM messages WHERE topic_id = ? ORDER BY sort_order ASC`, topicID)
 	if err != nil {
 		return nil, err
 	}
@@ -96,20 +94,24 @@ func (r *MessageRepo) ListByTopicAll(topicID string) ([]Message, error) {
 	return scanMessages(rows)
 }
 
-// UpdateParts 流式快照：只更新 parts_json/status/updated_at。
+// UpdateParts 流式快照：只更新未完成消息的 parts_json/status/updated_at；最终态不受晚到快照影响。
 func (r *MessageRepo) UpdateParts(id string, partsJSON string, status string, now int64) error {
-	res, err := r.db.SQL().ExecContext(context.Background(), `UPDATE messages SET parts_json = ?, status = ?, updated_at = ? WHERE id = ?`, partsJSON, status, now, id)
+	res, err := r.db.SQL().ExecContext(context.Background(), `UPDATE messages SET parts_json = ?, status = ?, updated_at = ? WHERE id = ? AND status IN ('pending', 'streaming')`, partsJSON, status, now, id)
 	if err != nil {
 		return err
 	}
 	return requireAffected(res)
 }
 
-// Finish 结束一轮生成：写入最终 parts 与状态；错误文案已由调用方拼进 parts。
+// Finish 结束一轮生成：仅未完成消息可写入最终 parts 与状态；错误文案已由调用方拼进 parts。
 func (r *MessageRepo) Finish(id string, partsJSON string, status string, errorCode string, errorMessage string, now int64) error {
 	_ = errorCode    // 错误片段由调用方写入 parts_json
 	_ = errorMessage // 同上
-	return r.UpdateParts(id, partsJSON, status, now)
+	res, err := r.db.SQL().ExecContext(context.Background(), `UPDATE messages SET parts_json = ?, status = ?, updated_at = ? WHERE id = ? AND status IN ('pending', 'streaming')`, partsJSON, status, now, id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
 }
 
 // Delete 删除消息。

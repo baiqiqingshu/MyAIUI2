@@ -2,6 +2,9 @@ import type {
   AppSettingsDTO,
   AssistantDTO,
   BootstrapDTO,
+  ChatHistorySearchInputDTO,
+  ChatHistorySearchResponseDTO,
+  CloudTurnDTO,
   ConnectionResultDTO,
   CreateTopicDTO,
   EditMessageDTO,
@@ -30,6 +33,7 @@ import type {
   SearchResponseDTO,
   SearchSettingsDTO,
   StartAssistantMessageDTO,
+  StartCloudTurnDTO,
   StartTurnDTO,
   TopicDTO,
   TopicFolderDTO,
@@ -108,6 +112,11 @@ export const appApi = {
   ListMessages: (topicId: string, beforeOrder: number, limit: number) =>
     call<MessageDTO[]>('ListMessages', topicId, beforeOrder, limit),
   StartTurn: (input: StartTurnDTO) => call<TurnDTO>('StartTurn', input),
+  // Web-only：不能通过 Wails 绑定或普通 StartTurn 落到本地模型。
+  StartCloudTurn: (input: StartCloudTurnDTO): Promise<CloudTurnDTO> => {
+    if (window.go) return Promise.reject(new Error('云端检索仅支持 Web 浏览器版'))
+    return webApi.StartCloudTurn(input)
+  },
   StartAssistantMessage: (input: StartAssistantMessageDTO) =>
     call<TurnDTO>('StartAssistantMessage', input),
   // 编辑用户消息并重新发送：新消息成为原消息的兄弟变体，并切换到该分支。
@@ -131,6 +140,8 @@ export const appApi = {
     call<SearchSettingsDTO>('SaveSearchSettings', input),
   CopySearchAPIKey: () => call<void>('CopySearchAPIKey'),
   Search: (input: SearchRequestDTO) => call<SearchResponseDTO>('Search', input),
+  SearchChatHistory: (input: ChatHistorySearchInputDTO) =>
+    call<ChatHistorySearchResponseDTO>('SearchChatHistory', input),
 
   StartProviderRequest: (input: ProviderRequestDTO) =>
     call<RequestHandleDTO>('StartProviderRequest', input),

@@ -540,6 +540,49 @@
   color: var(--accent-text);
 }
 
+.search-toggle:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* 显式云端检索的确认弹层：复用 Modal，只增加字段布局。 */
+.chat-cloud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.chat-cloud p {
+  margin: 0;
+}
+
+.chat-cloud__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--text-primary);
+}
+
+.chat-cloud__query {
+  width: 100%;
+  min-height: 80px;
+  max-height: 180px;
+  resize: vertical;
+}
+
+.chat-cloud__error {
+  color: var(--danger);
+}
+
+.chat-cloud__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
 /* ----------------------------------------------------------- 模型选择下拉
    替代原生 <select>：触发按钮显示「服务商 / 模型名」，弹层向上展开、按服务商分组。 */
 .model-select {

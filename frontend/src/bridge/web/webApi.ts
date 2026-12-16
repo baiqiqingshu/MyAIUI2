@@ -1,8 +1,10 @@
 import type { AppApi } from '../appApi'
+import { CLOUD_MODEL_REMOTE_ID } from '../../domain/dto'
 import type {
   AppSettingsDTO,
   AssistantDTO,
   BootstrapDTO,
+  ChatHistoryResultDTO,
   MessageDTO,
   ModelDTO,
   ModelSyncResultDTO,
@@ -52,6 +54,9 @@ const DEFAULT_TOPIC_TITLE = '新话题'
 const DEFAULT_SEARCH_SERVICE = 'searxng'
 const DEFAULT_MAX_RESULTS = 5
 const MAX_SEARCH_RESULTS = 10
+const DEFAULT_CHAT_HISTORY_LIMIT = 30
+const MAX_CHAT_HISTORY_LIMIT = 50
+const MAX_CHAT_HISTORY_OFFSET = 1_000_000_000
 const DUPLICATE_TITLE_SUFFIX = '（副本）'
 
 const SETTING_KEY_APP = 'app'
@@ -684,6 +689,33 @@ function previewFromParts(partsJSON: string): string {
     return chars.length > PREVIEW_RUNE_LIMIT ? `${chars.slice(0, PREVIEW_RUNE_LIMIT).join('')}…` : folded
   }
   return ''
+}
+
+/** 仅拼接持久化的 text 片段，忽略图片数据、链接、推理、错误和 JSON 字段名。 */
+function chatHistoryText(partsJSON: string): string {
+  let parts: unknown
+  try {
+    parts = JSON.parse(partsJSON) as unknown
+  } catch {
+    return ''
+  }
+  if (!Array.isArray(parts)) return ''
+  let text = ''
+  for (const part of parts) {
+    if (part === null || typeof part !== 'object' || Array.isArray(part)) continue
+    const entry = part as Record<string, unknown>
+    if (entry.type === 'text' && typeof entry.text === 'string') text += entry.text
+  }
+  return text
+}
+
+/** 命中附近的最多 160 个 Unicode 字符，折叠换行以供列表展示。 */
+function chatHistorySnippet(body: string, matchRune: number): string {
+  const chars = runes(body)
+  const start = Math.max(0, matchRune - 40)
+  const end = Math.min(chars.length, start + 158)
+  const snippet = foldSpaces(chars.slice(start, end).join(''))
+  return `${start > 0 ? '…' : ''}${snippet}${end < chars.length ? '…' : ''}`
 }
 
 /** 话题 + 全部消息 + 活动路径（对齐 loadTopicPath）。 */
@@ -1780,6 +1812,69 @@ export const webApi: AppApi = {
       }
     }),
 
+  StartCloudTurn: async (input) =>
+    mutateDb((db) => {
+      const { topic, all, path } = loadTopicPath(db, input.TopicID.trim())
+      // 与发起时界面的活动路径核对，不能把晚到的查询续写到已经切换的分支。
+      if (topic.ActiveNodeID !== input.ExpectedActiveNodeID) {
+        throw new Error('当前分支已变化，请刷新话题后重试')
+      }
+      const parent = path[path.length - 1]
+      if ((topic.ActiveNodeID && parent?.ID !== topic.ActiveNodeID) || parent?.Role === 'user') {
+        throw new Error('当前分支停在用户消息上或路径已失效，请刷新话题后选择其它节点')
+      }
+      const userText = input.UserText
+      if (!userText.trim()) throw new Error('公开查询不能为空')
+      validateTextLen('公开查询', userText, MAX_QUERY_LEN)
+      if (/[\u0000-\u001f\u007f]/.test(userText.trim())) throw new Error('公开查询只能是单行文本')
+
+      // 与 StartTurn 一样续接活动路径并自动命名，但不解析普通服务商/模型。
+      const parentID = parent?.ID ?? ''
+      const history = pathMessageDTOs(path, all)
+      const order = nextSortOrder(all)
+      const now = nowMs()
+      const userMessage: StoredMessage = {
+        ID: newId(),
+        TopicID: topic.ID,
+        ParentID: parentID,
+        Role: 'user',
+        Status: 'done',
+        PartsJSON: textPartsJSON(userText),
+        ProviderID: '',
+        ModelRemoteID: CLOUD_MODEL_REMOTE_ID,
+        SortOrder: order,
+        CreatedAt: now,
+        UpdatedAt: now,
+      }
+      const assistantMessage: StoredMessage = {
+        ID: newId(),
+        TopicID: topic.ID,
+        ParentID: userMessage.ID,
+        Role: 'assistant',
+        Status: 'streaming',
+        PartsJSON: '[]',
+        ProviderID: '',
+        ModelRemoteID: CLOUD_MODEL_REMOTE_ID,
+        SortOrder: order + 1,
+        CreatedAt: now,
+        UpdatedAt: now,
+      }
+      db.messages.push(userMessage, assistantMessage)
+      topic.ActiveNodeID = assistantMessage.ID
+      if (!topic.Title.trim() || topic.Title === DEFAULT_TOPIC_TITLE) {
+        const title = autoTitle(userText)
+        if (title) topic.Title = title
+      }
+      topic.UpdatedAt = now
+      const combined = [...all, userMessage, assistantMessage]
+      return {
+        Topic: toTopicDTO(topic, combined.length, branchesIn(combined)),
+        UserMessage: siblingMessageDTO(combined, userMessage),
+        AssistantMessage: siblingMessageDTO(combined, assistantMessage),
+        History: history,
+      }
+    }),
+
   StartAssistantMessage: async (input) =>
     mutateDb((db) => {
       const target = resolveTurnTarget(db, input.ProviderID, input.ModelID, input.ModelRemoteID, input.ModelModality)
@@ -1884,9 +1979,14 @@ export const webApi: AppApi = {
       validatePartsJSON('消息片段', input.PartsJSON)
       const status = input.Status.trim() || 'streaming'
       validateEnum('消息状态', status, MESSAGE_STATUS)
+      if (status !== 'pending' && status !== 'streaming') {
+        throw new Error('消息快照状态只能是 pending 或 streaming')
+      }
       const message = db.messages.find((m) => m.ID === input.MessageID.trim())
       // ignoreMissing：流式过程中消息可能已被删除，按幂等成功处理。
       if (!message) return
+      // 延迟到达的快照不能覆盖 FinishTurn 的成功、失败或取消结论。
+      if (message.Status !== 'streaming' && message.Status !== 'pending') return
       message.PartsJSON = input.PartsJSON
       message.Status = status
       message.UpdatedAt = nowMs()
@@ -1900,6 +2000,8 @@ export const webApi: AppApi = {
       validatePartsJSON('消息片段', input.PartsJSON)
       const message = db.messages.find((m) => m.ID === input.MessageID.trim())
       if (!message) return
+      // 最终态不可被晚到的取消/错误/成功再次覆盖（与 Go 的 Finish 条件更新一致）。
+      if (message.Status !== 'streaming' && message.Status !== 'pending') return
       message.PartsJSON = input.PartsJSON
       message.Status = status
       message.UpdatedAt = nowMs()
@@ -1972,8 +2074,11 @@ export const webApi: AppApi = {
     const onPath = new Set(pathTo(all, topic.ActiveNodeID).map((m) => m.ID))
     const nodes: TreeNodeDTO[] = []
     const visited = new Set<string>()
-    const walk = (m: StoredMessage): void => {
-      if (visited.has(m.ID)) return
+    // 显式栈保持根/子节点原有的前序 DFS 顺序，深链不再耗尽调用栈。
+    const stack = [...roots].reverse()
+    while (stack.length) {
+      const m = stack.pop()!
+      if (visited.has(m.ID)) continue
       visited.add(m.ID)
       const kids = children.get(m.ID) ?? []
       const stat = stats.get(m.ID) ?? { index: 1, count: 1 }
@@ -1990,9 +2095,8 @@ export const webApi: AppApi = {
         IsActive: m.ID === topic.ActiveNodeID,
         CreatedAt: m.CreatedAt,
       })
-      for (const kid of kids) walk(kid)
+      for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i])
     }
-    for (const root of roots) walk(root)
     return { TopicID: topic.ID, ActiveNodeID: topic.ActiveNodeID, Nodes: nodes }
   },
 
@@ -2109,6 +2213,54 @@ export const webApi: AppApi = {
       })
     }
     return { Results: results, ElapsedMs: Date.now() - start }
+  },
+
+  SearchChatHistory: async (input) => {
+    const query = input.Query.trim()
+    if (!query) throw new Error('搜索关键词不能为空')
+    validateTextLen('搜索关键词', query, MAX_QUERY_LEN)
+    const offset = Number.isFinite(input.Offset)
+      ? Math.min(MAX_CHAT_HISTORY_OFFSET, Math.max(0, Math.trunc(input.Offset)))
+      : 0
+    const requestedLimit = Math.trunc(input.Limit)
+    const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.min(MAX_CHAT_HISTORY_LIMIT, requestedLimit)
+      : DEFAULT_CHAT_HISTORY_LIMIT
+
+    const db = loadDb()
+    const topics = new Map(db.topics.map((topic) => [topic.ID, topic]))
+    const assistants = new Map(db.assistants.map((assistant) => [assistant.ID, assistant]))
+    const ordered = [...db.messages].sort(
+      (a, b) => b.CreatedAt - a.CreatedAt || cmpStr(b.ID, a.ID),
+    )
+    const lowerQuery = query.toLowerCase()
+    const results: ChatHistoryResultDTO[] = []
+    let skipped = 0
+    for (const message of ordered) {
+      const topic = topics.get(message.TopicID)
+      const assistant = topic && assistants.get(topic.AssistantID)
+      if (!topic || !assistant) continue
+      const body = chatHistoryText(message.PartsJSON)
+      const folded = body.toLowerCase()
+      const index = folded.indexOf(lowerQuery) // 字面匹配，% 和 _ 不会成为通配符
+      if (index < 0) continue
+      if (skipped < offset) {
+        skipped += 1
+        continue
+      }
+      if (results.length === limit) return { Results: results, HasMore: true }
+      results.push({
+        AssistantID: assistant.ID,
+        AssistantName: assistant.Name,
+        TopicID: topic.ID,
+        TopicTitle: topic.Title,
+        MessageID: message.ID,
+        Role: message.Role,
+        Snippet: chatHistorySnippet(body, runes(folded.slice(0, index)).length),
+        CreatedAt: message.CreatedAt,
+      })
+    }
+    return { Results: results, HasMore: false }
   },
 
   // web 模式走 webFetch 直连，不会调用这两个方法；保留签名仅作兜底。

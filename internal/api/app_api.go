@@ -1478,6 +1478,10 @@ func (a *AppAPI) SaveTurnSnapshot(input SaveMessageSnapshotDTO) error {
 	if err := validateEnum("消息状态", status, messageStatus); err != nil {
 		return err
 	}
+	if status != "pending" && status != "streaming" {
+		return errors.New("消息快照状态只能是 pending 或 streaming")
+	}
+	// 更新 0 行表示消息已删除或已完成；晚到的快照不应覆盖最终状态。
 	if err := ignoreMissing(a.messages.UpdateParts(strings.TrimSpace(input.MessageID), input.PartsJSON, status, nowMs())); err != nil {
 		return wrapRepoErr("保存消息快照失败", "", err)
 	}
@@ -1738,9 +1742,12 @@ func (a *AppAPI) GetTopicTree(topicID string) (TopicTreeDTO, error) {
 		children[m.ParentID] = append(children[m.ParentID], m)
 	}
 
-	stats := make(map[string]MessageDTO, len(all))
-	for _, dto := range pathMessageDTOs(all, all) {
-		stats[dto.ID] = dto
+	// all 已按 sort_order 排序；一次扫描记录同父节点的总数和序号，避免宽树逐个扫描兄弟。
+	siblingCount := make(map[string]int, len(all))
+	siblingIndex := make(map[string]int, len(all))
+	for _, m := range all {
+		siblingCount[m.ParentID]++
+		siblingIndex[m.ID] = siblingCount[m.ParentID]
 	}
 	onPath := make(map[string]struct{}, len(all))
 	for _, m := range pathTo(all, topic.ActiveNodeID) {
@@ -1749,14 +1756,18 @@ func (a *AppAPI) GetTopicTree(topicID string) (TopicTreeDTO, error) {
 
 	nodes := make([]TreeNodeDTO, 0, len(all))
 	visited := make(map[string]struct{}, len(all))
-	var walk func(m repository.Message)
-	walk = func(m repository.Message) {
-		// 成环节点重复访问时直接跳过，避免无限递归。
+	stack := make([]repository.Message, 0, len(all))
+	for i := len(roots) - 1; i >= 0; i-- {
+		stack = append(stack, roots[i])
+	}
+	for len(stack) > 0 {
+		m := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		// 成环节点重复访问时直接跳过。
 		if _, seen := visited[m.ID]; seen {
-			return
+			continue
 		}
 		visited[m.ID] = struct{}{}
-		stat := stats[m.ID]
 		_, active := onPath[m.ID]
 		kids := children[m.ID]
 		nodes = append(nodes, TreeNodeDTO{
@@ -1765,19 +1776,17 @@ func (a *AppAPI) GetTopicTree(topicID string) (TopicTreeDTO, error) {
 			Role:         m.Role,
 			Status:       m.Status,
 			Preview:      previewFromParts(m.PartsJSON),
-			SiblingIndex: stat.SiblingIndex,
-			SiblingCount: stat.SiblingCount,
+			SiblingIndex: siblingIndex[m.ID],
+			SiblingCount: siblingCount[m.ParentID],
 			ChildCount:   len(kids),
 			OnActivePath: active,
 			IsActive:     m.ID == topic.ActiveNodeID,
 			CreatedAt:    m.CreatedAt,
 		})
-		for _, kid := range kids {
-			walk(kid)
+		// 栈后进先出：根和子节点都逆序入栈，弹出时仍按原 sort_order DFS。
+		for i := len(kids) - 1; i >= 0; i-- {
+			stack = append(stack, kids[i])
 		}
-	}
-	for _, root := range roots {
-		walk(root)
 	}
 	return TopicTreeDTO{TopicID: topic.ID, ActiveNodeID: topic.ActiveNodeID, Nodes: nodes}, nil
 }

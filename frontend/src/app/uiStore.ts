@@ -75,6 +75,8 @@ interface UiState {
 
   selectAssistant: (assistantId: string) => void
   selectTopic: (topicId: string) => void
+  /** 搜索定位时一次提交助手、话题和聊天视图，避免两次 SaveAppSettings 相互覆盖。 */
+  selectChatLocation: (assistantId: string, topicId: string) => void
   setMainView: (view: MainView) => void
   refreshAssistants: (preferId?: string) => Promise<void>
   refreshTopics: (assistantId?: string) => Promise<void>
@@ -94,25 +96,34 @@ interface UiState {
 let toastSeq = 0
 
 export const useUiStore = create<UiState>()((set, get) => {
+  let topicsRequestSeq = 0
+  let foldersRequestSeq = 0
+  let settingsSave: Promise<unknown> = Promise.resolve()
+
   function persistSettings(patch: Partial<AppSettingsDTO>) {
     const next = { ...get().settings, ...patch }
     set({ settings: next })
-    appApi.SaveAppSettings(next).catch(() => {
+    // 串行写入快照：快速跨助手选择时，旧请求不能在新请求之后落盘。
+    settingsSave = settingsSave.catch(() => {}).then(() => appApi.SaveAppSettings(next)).catch(() => {
       /* 设置持久化失败不阻塞交互 */
     })
   }
 
   async function loadFolders(assistantId: string) {
+    const seq = ++foldersRequestSeq
     if (!assistantId) {
-      set({ folders: [] })
+      if (get().activeAssistantId === assistantId) set({ folders: [] })
       return
     }
-    set({ folders: await appApi.ListTopicFolders(assistantId) })
+    const folders = await appApi.ListTopicFolders(assistantId)
+    if (seq === foldersRequestSeq && get().activeAssistantId === assistantId) set({ folders })
   }
 
   async function loadTopics(assistantId: string) {
+    const seq = ++topicsRequestSeq
+    const folderSeq = ++foldersRequestSeq
     if (!assistantId) {
-      set({ topics: [], folders: [], activeTopicId: '' })
+      if (get().activeAssistantId === assistantId) set({ topics: [], folders: [], activeTopicId: '' })
       return
     }
     // 目录与话题一起拉取；目录接口失败不阻塞话题列表（降级为空目录）。
@@ -121,10 +132,11 @@ export const useUiStore = create<UiState>()((set, get) => {
       .catch(() => [] as TopicFolderDTO[])
     const topics = await appApi.ListTopics(assistantId)
     const folders = await foldersPromise
+    if (seq !== topicsRequestSeq || get().activeAssistantId !== assistantId) return
     const current = get().activeTopicId
     const stillThere = topics.some((t) => t.ID === current)
     const next = stillThere ? current : (topics[0]?.ID ?? '')
-    set({ topics, folders, activeTopicId: next })
+    set({ topics, ...(folderSeq === foldersRequestSeq ? { folders } : {}), activeTopicId: next })
     if (next !== current) persistSettings({ ActiveTopicID: next })
   }
 
@@ -204,10 +216,12 @@ export const useUiStore = create<UiState>()((set, get) => {
     },
 
     selectAssistant(assistantId) {
+      topicsRequestSeq += 1
+      foldersRequestSeq += 1
       set({ activeAssistantId: assistantId, topics: [], folders: [], activeTopicId: '' })
       persistSettings({ ActiveAssistantID: assistantId, ActiveTopicID: '' })
       loadTopics(assistantId).catch((err: unknown) => {
-        get().showToast(`加载话题失败：${String(err)}`, 'error')
+        if (get().activeAssistantId === assistantId) get().showToast(`加载话题失败：${String(err)}`, 'error')
       })
     },
 
@@ -216,18 +230,45 @@ export const useUiStore = create<UiState>()((set, get) => {
       persistSettings({ ActiveTopicID: topicId })
     },
 
+    selectChatLocation(assistantId, topicId) {
+      const previous = get()
+      // 选择发生在任何旧 ListTopics 完成之前也必须立即失效旧结果。
+      topicsRequestSeq += 1
+      foldersRequestSeq += 1
+      const changedAssistant = previous.activeAssistantId !== assistantId
+      set({
+        activeAssistantId: assistantId,
+        activeTopicId: topicId,
+        mainView: 'chat',
+        ...(changedAssistant ? { topics: [], folders: [] } : {}),
+      })
+      if (changedAssistant || previous.activeTopicId !== topicId) {
+        persistSettings({ ActiveAssistantID: assistantId, ActiveTopicID: topicId })
+      }
+      if (changedAssistant || !previous.topics.some((t) => t.ID === topicId)) {
+        void loadTopics(assistantId).catch((err: unknown) => {
+          if (get().activeAssistantId === assistantId) get().showToast(`加载话题失败：${String(err)}`, 'error')
+        })
+      }
+    },
+
     setMainView(view) {
       set({ mainView: view })
     },
 
     async refreshAssistants(preferId) {
+      const atStart = get().activeAssistantId
       const assistants = await appApi.ListAssistants()
-      const wanted = preferId ?? get().activeAssistantId
+      // 刷新期间若用户已经导航到别的助手，旧的 preferId 不应再夺回选择。
+      const wanted = get().activeAssistantId === atStart ? (preferId ?? atStart) : get().activeAssistantId
       const next = assistants.find((a) => a.ID === wanted)?.ID ?? assistants[0]?.ID ?? ''
-      set({ assistants, activeAssistantId: next })
-      if (next !== wanted) {
-        persistSettings({ ActiveAssistantID: next, ActiveTopicID: '' })
-      }
+      const changedAssistant = next !== get().activeAssistantId
+      set({
+        assistants,
+        activeAssistantId: next,
+        ...(changedAssistant ? { topics: [], folders: [], activeTopicId: '' } : {}),
+      })
+      if (changedAssistant || next !== wanted) persistSettings({ ActiveAssistantID: next, ActiveTopicID: '' })
       await loadTopics(next)
     },
 

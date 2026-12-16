@@ -214,6 +214,9 @@ export interface MessageDTO {
   UpdatedAt: number
 }
 
+/** Web-only 云端检索的持久化来源标记，不指向本地模型。 */
+export const CLOUD_MODEL_REMOTE_ID = 'cloud-research'
+
 export interface StartTurnDTO {
   TopicID: string
   Title: string
@@ -222,6 +225,12 @@ export interface StartTurnDTO {
   ModelID: string
   ModelRemoteID: string
   ModelModality: string
+}
+
+/** 云端检索仅建消息占位；访问码只交给本次请求，不进入 AppApi/持久层。 */
+export type StartCloudTurnDTO = Pick<StartTurnDTO, 'TopicID' | 'Title' | 'UserText'> & {
+  /** 发送时界面活动路径末端的 ID；空话题为 ''，用于拒绝过期分支上的查询。 */
+  ExpectedActiveNodeID: string
 }
 
 export interface TurnDTO {
@@ -233,6 +242,9 @@ export interface TurnDTO {
   Provider: ProviderDTO
   History: MessageDTO[]
 }
+
+/** 云端检索由部署端独立配置，不返回或依赖普通服务商/模型。 */
+export type CloudTurnDTO = Pick<TurnDTO, 'Topic' | 'UserMessage' | 'AssistantMessage' | 'History'>
 
 export interface StartAssistantMessageDTO {
   TopicID: string
@@ -299,6 +311,29 @@ export interface SearchResultDTO {
 export interface SearchResponseDTO {
   Results: SearchResultDTO[]
   ElapsedMs: number
+}
+
+/** 本地聊天记录检索（独立于联网 Search）。 */
+export interface ChatHistorySearchInputDTO {
+  Query: string
+  Offset: number
+  Limit: number
+}
+
+export interface ChatHistoryResultDTO {
+  AssistantID: string
+  AssistantName: string
+  TopicID: string
+  TopicTitle: string
+  MessageID: string
+  Role: string
+  Snippet: string
+  CreatedAt: number
+}
+
+export interface ChatHistorySearchResponseDTO {
+  Results: ChatHistoryResultDTO[]
+  HasMore: boolean
 }
 
 export interface ProviderRequestDTO {

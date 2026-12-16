@@ -1,9 +1,11 @@
 import { create } from 'zustand'
 import { appApi } from '../../bridge/appApi'
 import { useUiStore } from '../../app/uiStore'
-import { messageText, type MessagePart } from '../../domain/message'
+import { messageText, parseParts, type MessagePart } from '../../domain/message'
+import { CLOUD_MODEL_REMOTE_ID } from '../../domain/dto'
 import type {
   AssistantDTO,
+  CloudTurnDTO,
   MessageDTO,
   ModelDTO,
   ProviderDTO,
@@ -12,6 +14,7 @@ import type {
 } from '../../domain/dto'
 import { runChat } from '../../lib/ai/chatEngine'
 import { runImageGeneration } from '../../lib/ai/imageEngine'
+import { CLOUD_LABEL, runCloudResearch } from '../../lib/ai/cloudResearch'
 
 /* 对话状态：每个话题一个会话（SessionState）。切换话题/助手只改 activeTopicId，
    不取消任何进行中的生成；切回时该话题的流式进度与最新消息原样可见。
@@ -66,7 +69,8 @@ interface ChatState {
   setSearchEnabled: (enabled: boolean) => void
   /** 切换助手时把联网开关重置为助手默认值 */
   syncSearchDefault: (enabled: boolean) => void
-  send: (text: string) => Promise<boolean>
+  /** cloudAccessCode is captured for this run only; never persisted or sent to the selected model. */
+  send: (text: string, cloudAccessCode?: string) => Promise<boolean>
   stop: () => void
   regenerate: (assistantMessageId: string) => Promise<boolean>
   /** 编辑用户消息并作为兄弟变体重新发送 */
@@ -141,12 +145,20 @@ function describeError(err: unknown): string {
   return message.length > 300 ? `${message.slice(0, 300)}…` : message
 }
 
+/** 来源以持久化标记为准；旧版云端答复仍可用正文标签识别，避免走普通模型重试。 */
+export function isCloudTurnMessage(message: MessageDTO): boolean {
+  return message.ModelRemoteID === CLOUD_MODEL_REMOTE_ID ||
+    (message.Role === 'assistant' && parseParts(message.PartsJSON).some(
+      (part) => part.type === 'text' && part.text.startsWith(CLOUD_LABEL),
+    ))
+}
+
 /** 占位消息按“已取消”收尾，避免留下永久“生成中”。 */
-function finishCancelled(messageId: string): Promise<void> {
+function finishCancelled(messageId: string, cloud = false): Promise<void> {
   return appApi
     .FinishTurn({
       MessageID: messageId,
-      PartsJSON: '[]',
+      PartsJSON: cloud ? JSON.stringify([{ type: 'text', text: CLOUD_LABEL }]) : '[]',
       Status: 'cancelled',
       ErrorCode: '',
       ErrorMessage: '',
@@ -199,17 +211,19 @@ function createSnapshotSaver(messageId: string) {
   }
 }
 
-interface TurnRun {
+interface TurnRunBase {
   topicId: string
   runId: number
   message: MessageDTO
-  assistant: AssistantDTO
-  provider: ProviderDTO
-  model: ModelDTO
   history: MessageDTO[]
   userText: string
   controller: AbortController
 }
+
+type TurnRun = TurnRunBase & (
+  | { kind: 'cloud'; cloudAccessCode: string }
+  | { kind: 'model'; assistant: AssistantDTO; provider: ProviderDTO; model: ModelDTO }
+)
 
 interface TurnOutcome {
   parts: MessagePart[]
@@ -220,7 +234,7 @@ interface TurnOutcome {
 
 /** 单轮生成：逐增量写入对应话题会话的 stream + 节流快照，返回最终片段与状态。 */
 async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<TurnOutcome> {
-  const { topicId, message, assistant, provider, model, history, userText, webSearch } = run
+  const { topicId, message, history, userText, webSearch } = run
   const signal = run.controller.signal
 
   let latest: MessagePart[] = []
@@ -236,14 +250,18 @@ async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<Turn
   publish([])
 
   try {
-    if (model.Modality === 'image') {
-      const part = await runImageGeneration({ provider, model, prompt: userText, signal })
+    if (run.kind === 'cloud') {
+      publish([{ type: 'text', text: `${CLOUD_LABEL}\n\n正在检索…` }])
+      // Do not pass history, selected-model credentials, or the native-web-search toggle.
+      publish(await runCloudResearch(userText, run.cloudAccessCode, signal))
+    } else if (run.model.Modality === 'image') {
+      const part = await runImageGeneration({ provider: run.provider, model: run.model, prompt: userText, signal })
       publish([part])
     } else {
       const parts = await runChat({
-        provider,
-        model,
-        assistant,
+        provider: run.provider,
+        model: run.model,
+        assistant: run.assistant,
         history,
         userText,
         webSearch,
@@ -255,17 +273,25 @@ async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<Turn
   } catch (err) {
     if (signal.aborted) {
       saver.dispose()
-      return { parts: latest, status: 'cancelled', errorCode: '', errorMessage: '' }
+      return {
+        parts: run.kind === 'cloud' ? [{ type: 'text', text: CLOUD_LABEL }] : latest,
+        status: 'cancelled', errorCode: '', errorMessage: '',
+      }
     }
     const raw = describeError(err)
-    const code = model.Modality === 'image' ? 'image-failed' : 'chat-failed'
+    const code = run.kind === 'cloud'
+      ? 'cloud-research-failed'
+      : run.model.Modality === 'image' ? 'image-failed' : 'chat-failed'
     const errorPart: MessagePart = { type: 'error', code, message: raw }
-    publish([...latest, errorPart])
+    publish(run.kind === 'cloud' ? [{ type: 'text', text: CLOUD_LABEL }, errorPart] : [...latest, errorPart])
     saver.dispose()
     return { parts: latest, status: 'error', errorCode: code, errorMessage: raw }
   }
 
   saver.dispose()
+  if (signal.aborted && run.kind === 'cloud') {
+    return { parts: [{ type: 'text', text: CLOUD_LABEL }], status: 'cancelled', errorCode: '', errorMessage: '' }
+  }
   return {
     parts: latest,
     status: signal.aborted ? 'cancelled' : 'done',
@@ -276,9 +302,10 @@ async function generateOnce(run: TurnRun & { webSearch: boolean }): Promise<Turn
 
 /** 执行一轮：生成 → FinishTurn → 更新对应话题会话。由 send/regenerate/editAndResend 触发，不阻塞输入。 */
 async function executeTurn(run: TurnRun) {
-  const { topicId, runId, message, model, controller } = run
+  const { topicId, runId, message, controller } = run
   // 联网开关在发送那一刻取值：webSearch＝向模型请求写入联网参数（图像模型不适用）。
-  const webSearch = useChatStore.getState().searchEnabled && model.Modality !== 'image'
+  const webSearch = run.kind === 'model' &&
+    useChatStore.getState().searchEnabled && run.model.Modality !== 'image'
 
   const outcome = await generateOnce({ ...run, webSearch })
 
@@ -398,7 +425,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set({ searchEnabled: enabled })
   },
 
-  async send(text) {
+  async send(text, cloudAccessCode) {
     const trimmed = text.trim()
     const topicId = get().activeTopicId
     const session = sessionOf(topicId)
@@ -415,25 +442,44 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       ui.showToast('当前停在用户消息上：请用它的「编辑并重新发送」，或在分支面板选择其它节点', 'info')
       return false
     }
-    const target = resolveTarget()
-    if (!target) return false
+    if (cloudAccessCode !== undefined) {
+      if (window.go || !cloudAccessCode.trim() || trimmed.length > 500 ||
+        /[\u0000-\u001f\u007f]/.test(trimmed)) {
+        ui.showToast('云端检索仅支持 Web 上的简短公开问题，需要访问码', 'error')
+        return false
+      }
+    }
+    const target = cloudAccessCode === undefined ? resolveTarget() : null
+    if (cloudAccessCode === undefined && !target) return false
 
     const runId = nextRunId(topicId)
     const controller = new AbortController()
     aborts.set(topicId, controller)
     patchSession(topicId, { generating: true })
 
-    let turn: TurnDTO
+    let turn: CloudTurnDTO
+    let modelTurn: TurnDTO | undefined
     try {
-      turn = await appApi.StartTurn({
-        TopicID: topicId,
-        Title: ui.activeTopic()?.Title ?? '',
-        UserText: trimmed,
-        ProviderID: target.provider.ID,
-        ModelID: target.model.ID,
-        ModelRemoteID: target.model.RemoteID,
-        ModelModality: target.model.Modality,
-      })
+      if (cloudAccessCode !== undefined) {
+        turn = await appApi.StartCloudTurn({
+          TopicID: topicId,
+          Title: ui.activeTopic()?.Title ?? '',
+          UserText: trimmed,
+          ExpectedActiveNodeID: tail?.ID ?? '',
+        })
+      } else {
+        if (!target) throw new Error('没有可用模型')
+        modelTurn = await appApi.StartTurn({
+          TopicID: topicId,
+          Title: ui.activeTopic()?.Title ?? '',
+          UserText: trimmed,
+          ProviderID: target.provider.ID,
+          ModelID: target.model.ID,
+          ModelRemoteID: target.model.RemoteID,
+          ModelModality: target.model.Modality,
+        })
+        turn = modelTurn
+      }
     } catch (err) {
       if (aborts.get(topicId) === controller) aborts.delete(topicId)
       if (isCurrentRun(topicId, runId)) patchSession(topicId, { generating: false })
@@ -443,9 +489,29 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     if (controller.signal.aborted) {
       // 等待后端建占位期间被 stop：占位消息直接按取消收尾
-      await finishCancelled(turn.AssistantMessage.ID)
+      await finishCancelled(turn.AssistantMessage.ID, cloudAccessCode !== undefined)
       if (aborts.get(topicId) === controller) aborts.delete(topicId)
-      if (isCurrentRun(topicId, runId)) patchSession(topicId, { generating: false, stream: null })
+      if (isCurrentRun(topicId, runId)) {
+        const seq = nextLoadSeq(topicId)
+        patchSession(topicId, {
+          generating: false,
+          stream: null,
+          loading: false,
+          messages: [
+            ...turn.History,
+            turn.UserMessage,
+            {
+              ...turn.AssistantMessage,
+              Status: 'cancelled',
+              PartsJSON: cloudAccessCode !== undefined
+                ? JSON.stringify([{ type: 'text', text: CLOUD_LABEL }])
+                : '[]',
+            },
+          ],
+        })
+        void loadTree(topicId, seq)
+        void ui.refreshTopics().catch(() => {})
+      }
       return true
     }
 
@@ -463,17 +529,25 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         /* 标题/计数刷新失败可忽略 */
       })
 
-    void executeTurn({
+    const runBase: TurnRunBase = {
       topicId,
       runId,
       message: turn.AssistantMessage,
-      assistant: turn.Assistant,
-      provider: turn.Provider,
-      model: turn.Model,
       history: turn.History,
       userText: trimmed,
       controller,
-    })
+    }
+    if (cloudAccessCode !== undefined) {
+      void executeTurn({ ...runBase, kind: 'cloud', cloudAccessCode })
+    } else if (modelTurn) {
+      void executeTurn({
+        ...runBase,
+        kind: 'model',
+        assistant: modelTurn.Assistant,
+        provider: modelTurn.Provider,
+        model: modelTurn.Model,
+      })
+    }
 
     return true
   },
@@ -490,6 +564,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     // 重新生成 = 给该助手消息的父用户消息再建一个助手子节点，旧回答作为兄弟变体保留
     const source = session.messages.find((m) => m.ID === assistantMessageId)
+    if (source && isCloudTurnMessage(source)) {
+      useUiStore.getState().showToast('云端检索答复不可用普通模型重新生成；请在输入框重新确认并发送公开查询', 'info')
+      return false
+    }
     const parentMessageId = source?.ParentID ?? ''
     if (!source || !parentMessageId) {
       useUiStore.getState().showToast('无法确定要重新回答的问题', 'error')
@@ -541,6 +619,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     void executeTurn({
       topicId,
       runId,
+      kind: 'model',
       message: turn.AssistantMessage,
       assistant: turn.Assistant,
       provider: turn.Provider,
@@ -559,6 +638,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     const session = sessionOf(topicId)
     if (!trimmed || session.generating) return false
     const ui = useUiStore.getState()
+    if (session.messages.some((m) => (m.ID === messageId || m.ParentID === messageId) &&
+      isCloudTurnMessage(m))) {
+      ui.showToast('云端检索问题不能通过普通编辑重发；请在输入框重新确认查询', 'info')
+      return false
+    }
     if (!topicId) {
       ui.showToast('请先新建话题', 'error')
       return false
@@ -604,6 +688,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     void executeTurn({
       topicId,
       runId,
+      kind: 'model',
       message: turn.AssistantMessage,
       assistant: turn.Assistant,
       provider: turn.Provider,

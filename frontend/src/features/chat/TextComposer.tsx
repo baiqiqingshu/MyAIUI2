@@ -1,4 +1,4 @@
-import { Globe, Send, Square } from 'lucide-react'
+import { Globe, SearchCheck, Send, Square } from 'lucide-react'
 import clsx from 'clsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Textarea } from '../../components/ui'
@@ -13,6 +13,10 @@ export interface TextComposerProps {
   onChange: (value: string) => void
   onSend: () => void
   disabled?: boolean
+  /** 只限制普通模型对话；云端检索不依赖浏览器里配置服务商/模型。 */
+  modelUnavailable?: boolean
+  cloudEnabled: boolean
+  onCloudChange: (enabled: boolean) => void
 }
 
 /* 输入框高度下限与 .chat-composer__input 的 min-height 保持一致，避免拖动出现视觉跳变。 */
@@ -31,7 +35,9 @@ function clampInputHeight(height: number): number {
 
 /* 纯文本输入器：粘贴只接受 text/plain（含文件/图片的粘贴由 bootstrap 全局拦截并提示）。
    高度由输入区上边沿的拖动条控制（不再使用原生右下角 resize 手柄）。 */
-export function TextComposer({ value, onChange, onSend, disabled }: TextComposerProps) {
+export function TextComposer({
+  value, onChange, onSend, disabled, modelUnavailable, cloudEnabled, onCloudChange,
+}: TextComposerProps) {
   const assistants = useUiStore((s) => s.assistants)
   const activeAssistantId = useUiStore((s) => s.activeAssistantId)
   const models = useUiStore((s) => s.models)
@@ -62,7 +68,7 @@ export function TextComposer({ value, onChange, onSend, disabled }: TextComposer
   const currentModelId = usableModels.some((m) => m.ID === assistant?.ModelID)
     ? (assistant?.ModelID ?? '')
     : ''
-  const canSend = !generating && !disabled && value.trim().length > 0
+  const canSend = !generating && !disabled && (cloudEnabled || !modelUnavailable) && value.trim().length > 0
 
   const lockTextSelection = (locked: boolean) => {
     if (locked) {
@@ -204,10 +210,29 @@ export function TextComposer({ value, onChange, onSend, disabled }: TextComposer
             className={clsx('search-toggle', searchEnabled && 'is-on')}
             title="开启后，向模型请求中写入联网搜索参数（由模型服务决定是否生效）"
             aria-pressed={searchEnabled}
-            onClick={() => setSearchEnabled(!searchEnabled)}
+            onClick={() => {
+              if (!searchEnabled) onCloudChange(false)
+              setSearchEnabled(!searchEnabled)
+            }}
           >
             <Globe size={13} />
             联网
+          </button>
+          <button
+            type="button"
+            className={clsx('search-toggle', cloudEnabled && 'is-on')}
+            title={window.go
+              ? '云端检索仅在 Web 浏览器版可用，桌面版不会外发'
+              : '显式云端检索：预览并确认公开查询后，由部署端 TinyFish 与检索模型处理（产生费用）'}
+            aria-pressed={cloudEnabled}
+            disabled={!!window.go || !!disabled || generating}
+            onClick={() => {
+              if (!cloudEnabled) setSearchEnabled(false)
+              onCloudChange(!cloudEnabled)
+            }}
+          >
+            <SearchCheck size={13} />
+            云端检索
           </button>
         </div>
         <Textarea
@@ -226,7 +251,11 @@ export function TextComposer({ value, onChange, onSend, disabled }: TextComposer
         />
         <div className="chat-composer__foot">
           <span className="chat-composer__hint">
-            {searchEnabled
+            {window.go
+              ? '云端检索仅支持 Web 浏览器版 · 仅支持纯文本'
+              : cloudEnabled
+                ? '云端检索：发送前确认公开问题和访问码；仅外发查询，不外发聊天历史 · 将产生服务费用'
+                : searchEnabled
               ? '已开启联网：将向模型请求写入联网搜索参数（是否生效由模型服务决定） · 仅支持纯文本，图片/文件粘贴会被拒绝'
               : '仅支持纯文本，图片/文件粘贴会被拒绝 · Enter 发送 / Shift+Enter 换行'}
           </span>

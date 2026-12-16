@@ -1,6 +1,7 @@
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
+import researchHandler from './api/research.ts'
 
 // api/proxy.ts（Vercel Edge Function）的开发等价物：同一 /api/proxy?url=<目标>
 // 入口，浏览器在 dev 下同样同源访问。差异：本地中间件不拦内网地址——
@@ -110,6 +111,38 @@ export function devApiProxy(): Plugin {
     name: 'myaiui2-dev-api-proxy',
     apply: 'serve',
     configureServer(server) {
+      // Dev uses the same gated research function as Vercel, not the open forwarding proxy.
+      server.middlewares.use('/api/research', (req, res) => {
+        // Connect strips the mount prefix from req.url; reconstruct the canonical API path.
+        const origin = `http://${req.headers.host ?? '127.0.0.1'}`
+        const path = new URL(req.url ?? '/', origin).pathname
+        if (path !== '/' && path !== '/api/research') {
+          sendJson(res, 404, '未找到检索接口')
+          return
+        }
+        const headers = new Headers()
+        for (const [name, value] of Object.entries(req.headers)) {
+          if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(', ') : value)
+        }
+        const abort = new AbortController()
+        res.on('close', () => abort.abort())
+        const request = new Request(new URL('/api/research', origin), {
+          method: req.method,
+          headers,
+          body: req.method === 'POST' ? (Readable.toWeb(req) as ReadableStream) : undefined,
+          signal: abort.signal,
+          // Node's streaming request body requires duplex.
+          duplex: 'half',
+        } as RequestInit & { duplex: 'half' })
+        void researchHandler.fetch(request).then(async (response) => {
+          if (res.destroyed) return
+          res.statusCode = response.status
+          response.headers.forEach((value, key) => res.setHeader(key, value))
+          res.end(Buffer.from(await response.arrayBuffer()))
+        }).catch(() => {
+          if (!res.headersSent) sendJson(res, 500, '云端检索服务不可用')
+        })
+      })
       server.middlewares.use('/api/proxy', (req, res) => {
         void handle(req, res)
       })

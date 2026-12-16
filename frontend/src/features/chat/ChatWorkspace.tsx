@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { GitBranch, ListChecks, Maximize2, Minimize2, PlugZap } from 'lucide-react'
 import clsx from 'clsx'
-import { Button, EmptyState, IconButton } from '../../components/ui'
+import { Button, EmptyState, IconButton, Modal } from '../../components/ui'
 import { AssistantAvatar } from '../../components/icons/AssistantAvatar'
 import { selectUsableModels, useUiStore } from '../../app/uiStore'
 import { useLayoutStore } from '../../app/layoutStore'
-import { copyToClipboard, EMPTY_SESSION, useChatStore } from './chatStore'
+import { copyToClipboard, EMPTY_SESSION, isCloudTurnMessage, useChatStore } from './chatStore'
 import { collectSubtreeIds } from '../../domain/message'
 import { MessageList } from './MessageList'
 import { MessageDots } from './MessageDots'
@@ -38,12 +38,17 @@ export function ChatWorkspace(): ReactElement {
 
   const assistant = assistants.find((a) => a.ID === activeAssistantId)
   const topic = topics.find((t) => t.ID === activeTopicId)
-  // 可用模型 = 模型启用且所属服务商启用；只有存在可用模型才允许发送/重新生成。
+  // 普通对话/重新生成需可用模型；Web 云端检索使用部署端独立配置。
   const hasUsableModel = selectUsableModels(models, providers).length > 0
   const hasEnabledProvider = providers.some((p) => p.Enabled)
 
   const [draft, setDraft] = useState('')
   const [branchOpen, setBranchOpen] = useState(false)
+  const [cloudEnabled, setCloudEnabled] = useState(false)
+  const [confirmCloud, setConfirmCloud] = useState(false)
+  const [publicQuery, setPublicQuery] = useState('')
+  const [accessCode, setAccessCode] = useState('')
+  const [confirming, setConfirming] = useState(false)
   /* 批量管理态：勾选集合为「行首勾选 = 连带后代」展开后的 id 并集（含不可见分支节点）。 */
   const [selectMode, setSelectMode] = useState(false)
   const [checkedSet, setCheckedSet] = useState<ReadonlySet<string>>(() => new Set<string>())
@@ -56,13 +61,48 @@ export function ChatWorkspace(): ReactElement {
 
   useEffect(() => {
     setDraft('')
+    setConfirmCloud(false)
+    setAccessCode('')
+    setPublicQuery('')
     setSelectMode(false)
     setCheckedSet(new Set())
   }, [activeTopicId])
 
   useEffect(() => {
+    setCloudEnabled(false)
     syncSearchDefault(assistant?.WebSearchDefault ?? false)
   }, [assistant?.ID, assistant?.WebSearchDefault, syncSearchDefault])
+
+  const queryValid = publicQuery.trim().length > 0 && publicQuery.trim().length <= 500 &&
+    !/[\u0000-\u001f\u007f]/.test(publicQuery.trim())
+  const closeCloudConfirm = () => {
+    if (confirming) return
+    setConfirmCloud(false)
+    setPublicQuery('')
+    setAccessCode('')
+  }
+  const submitCloud = async () => {
+    if (confirming || !queryValid || !accessCode.trim()) return
+    if (generating || !cloudEnabled || window.go || !activeTopicId) {
+      closeCloudConfirm()
+      return
+    }
+    setConfirming(true)
+    try {
+      const started = await send(publicQuery.trim(), accessCode.trim())
+      if (started) {
+        // A topic switch or new typing during StartCloudTurn must not erase that topic's draft.
+        if (useUiStore.getState().activeTopicId === activeTopicId) {
+          setDraft((current) => current.trim() === draft.trim() ? '' : current)
+        }
+        setConfirmCloud(false)
+        setAccessCode('')
+        setPublicQuery('')
+      }
+    } finally {
+      setConfirming(false)
+    }
+  }
 
   const openProviders = () => setMainView('models')
   const providerGuide = !hasUsableModel
@@ -163,6 +203,11 @@ export function ChatWorkspace(): ReactElement {
           void copyToClipboard(text)
         }}
         onRegenerate={(messageId) => {
+          const source = messages.find((m) => m.ID === messageId)
+          if (source && isCloudTurnMessage(source)) {
+            useUiStore.getState().showToast('云端检索不能用普通模型重新生成；请重新确认公开查询', 'info')
+            return
+          }
           void regenerate(messageId)
         }}
         onEdit={(messageId, text) => editAndResend(messageId, text)}
@@ -173,7 +218,7 @@ export function ChatWorkspace(): ReactElement {
         empty={
           !activeTopicId ? (
             <EmptyState title="还没有话题" description="在左侧话题栏新建一个话题，然后开始对话。" />
-          ) : providerGuide ? (
+          ) : providerGuide && !cloudEnabled ? (
             <EmptyState
               icon={<PlugZap size={22} />}
               title={providers.length === 0 ? '还没有配置模型服务' : '没有可用的模型'}
@@ -191,14 +236,19 @@ export function ChatWorkspace(): ReactElement {
               }
             />
           ) : (
-            <EmptyState title="开始新的对话" description="输入问题后按 Enter 发送；需要联网时可开启联网开关。" />
+            <EmptyState
+              title={cloudEnabled ? '开始云端检索' : '开始新的对话'}
+              description={cloudEnabled
+                ? '输入公开问题后确认外发并填写检索访问码，无需配置本地模型。'
+                : '输入问题后按 Enter 发送；需要联网时可开启联网开关。'}
+            />
           )
         }
       />
 
       <MessageDots scrollRef={scrollRef} />
 
-      {providerGuide && activeTopicId && messages.length > 0 ? (
+      {providerGuide && !cloudEnabled && activeTopicId && messages.length > 0 ? (
         <div className="chat-notice">
           <span>当前没有可用模型，无法继续发送。</span>
           <Button size="sm" onClick={openProviders}>
@@ -238,17 +288,79 @@ export function ChatWorkspace(): ReactElement {
       <TextComposer
         value={draft}
         onChange={setDraft}
-        disabled={!activeTopicId || providerGuide}
+        disabled={!activeTopicId}
+        modelUnavailable={providerGuide}
+        cloudEnabled={cloudEnabled}
+        onCloudChange={setCloudEnabled}
         onSend={() => {
           const text = draft.trim()
           if (!text) return
+          if (cloudEnabled) {
+            setPublicQuery(text)
+            setAccessCode('')
+            setConfirmCloud(true)
+            return
+          }
           void send(text).then((started) => {
-            if (started) setDraft('')
+            if (started && useUiStore.getState().activeTopicId === activeTopicId) {
+              setDraft((current) => current.trim() === text ? '' : current)
+            }
           })
         }}
       />
 
       <BranchPanel open={branchOpen} onClose={() => setBranchOpen(false)} />
+      <Modal
+        open={confirmCloud}
+        title="确认云端检索"
+        onClose={closeCloudConfirm}
+        footer={
+          <div className="chat-cloud__actions">
+            <Button onClick={closeCloudConfirm} disabled={confirming}>取消</Button>
+            <Button variant="primary" loading={confirming}
+              disabled={!queryValid || !accessCode.trim() || generating || !cloudEnabled}
+              onClick={() => { void submitCloud() }}>
+              确认外发并检索
+            </Button>
+          </div>
+        }
+      >
+        <div className="chat-cloud">
+          <p>仅将下面确认的问题发送到部署端 TinyFish 检索服务；部署端归纳模型还会收到该问题和最多 5 条摘要。不会附上聊天历史、附件或本地模型密钥。服务会产生费用；仅可输入获准外发的公开问题。</p>
+          <label className="chat-cloud__field">
+            <span>公开查询（可编辑，最多 500 字）</span>
+            <textarea
+              className="ui-textarea chat-cloud__query"
+              value={publicQuery}
+              onChange={(event) => setPublicQuery(event.target.value)}
+              rows={3}
+              maxLength={500}
+              autoFocus
+              disabled={confirming}
+              aria-invalid={!queryValid}
+            />
+          </label>
+          {!queryValid && <p className="chat-cloud__error" role="alert">请填写不超过 500 字的单行公开问题。</p>}
+          <label className="chat-cloud__field">
+            <span>部署端检索访问码（仅在本次请求中使用）</span>
+            <input
+              className="ui-input"
+              type="password"
+              value={accessCode}
+              onChange={(event) => setAccessCode(event.target.value)}
+              autoComplete="off"
+              disabled={confirming}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void submitCloud()
+                }
+              }}
+            />
+          </label>
+          <p>若部署者未配置专用服务端密钥、访问码和受批准的 HTTPS 模型地址，检索会明确失败；不会改用普通聊天或「联网」模式。</p>
+        </div>
+      </Modal>
     </div>
   )
 }

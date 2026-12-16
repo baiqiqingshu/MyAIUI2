@@ -1,18 +1,31 @@
-import { Bot, MessageSquare, Pencil, Plus, Server } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Bot, MessageSquare, Pencil, Plus, Search, Server } from 'lucide-react'
 import clsx from 'clsx'
 import { useUiStore } from '../../app/uiStore'
 import { IconButton } from '../../components/ui'
 import { AssistantAvatar } from '../../components/icons/AssistantAvatar'
+import { ChatSearchDialog } from '../search/ChatSearchDialog'
 import './assistants.css'
 
-/** 最左侧 64px 助手栏：图标头像列表 + 底部三个入口（添加助手 / 聊天 / 模型服务）。 */
+/** 最左侧 64px 助手栏：全局搜索在聊天和模型服务视图均可用。 */
 export function AssistantRail() {
+  const [searchOpen, setSearchOpen] = useState(false)
   const assistants = useUiStore((s) => s.assistants)
   const activeAssistantId = useUiStore((s) => s.activeAssistantId)
   const selectAssistant = useUiStore((s) => s.selectAssistant)
   const openDrawer = useUiStore((s) => s.openDrawer)
   const mainView = useUiStore((s) => s.mainView)
   const setMainView = useUiStore((s) => s.setMainView)
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
+      event.preventDefault()
+      setSearchOpen(true)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   return (
     <aside className="as-rail" aria-label="助手">
@@ -55,6 +68,9 @@ export function AssistantRail() {
         })}
       </div>
       <div className="as-rail__foot">
+        <IconButton title="搜索聊天（Ctrl/Cmd+K）" onClick={() => setSearchOpen(true)}>
+          <Search size={18} />
+        </IconButton>
         <IconButton
           title="添加助手"
           onClick={() => openDrawer({ kind: 'assistant', assistantId: '' })}
@@ -72,6 +88,7 @@ export function AssistantRail() {
           <Server size={18} />
         </IconButton>
       </div>
+      <ChatSearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
     </aside>
   )
 }

@@ -22,17 +22,21 @@
 }
 
 .branch-panel__hint {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   color: var(--text-tertiary);
 }
 
-/* 单个节点行：缩进由内联 padding-left 表达层级 */
+/* 滚动交给 Modal 的 body；标题和底部操作区始终留在原位。 */
+/* 单个节点行：仅在真实分叉后缩进，深层保证预览仍有宽度并由 body 横向滚动。 */
 .branch-row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  padding: 6px 10px;
+  min-width: max(100%, calc(var(--branch-indent, 10px) + 440px));
+  padding: 6px 10px 6px var(--branch-indent, 10px);
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
@@ -80,7 +84,7 @@
 
 .branch-row__preview {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
