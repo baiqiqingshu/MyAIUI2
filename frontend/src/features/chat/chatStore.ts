@@ -64,7 +64,7 @@ interface ChatState {
   runningTopicIds: string[]
 
   setTopic: (topicId: string) => void
-  /** 第二个参数为 true 时走显式联网检索；查询与摘要之外不发送聊天历史。 */
+  /** 第二个参数为 true 时走显式联网检索；TinyFish 只收到查询，归纳模型收到文本历史与系统提示词。 */
   send: (text: string, cloud?: boolean) => Promise<boolean>
   stop: () => void
   regenerate: (assistantMessageId: string) => Promise<boolean>
@@ -216,7 +216,7 @@ interface TurnRunBase {
 }
 
 type TurnRun = TurnRunBase & (
-  | { kind: 'cloud'; provider: ProviderDTO; model: ModelDTO }
+  | { kind: 'cloud'; assistant: AssistantDTO; provider: ProviderDTO; model: ModelDTO }
   | { kind: 'model'; assistant: AssistantDTO; provider: ProviderDTO; model: ModelDTO }
 )
 
@@ -247,8 +247,8 @@ async function generateOnce(run: TurnRun): Promise<TurnOutcome> {
   try {
     if (run.kind === 'cloud') {
       publish([{ type: 'text', text: `${CLOUD_LABEL}\n\n正在检索…` }])
-      // Do not pass chat history or the assistant's system prompt; only the confirmed query and evidence.
-      publish(await runCloudResearch(userText, run.provider, run.model, signal))
+      // 与普通聊天共享文本历史与系统提示词；不发送图片/附件。
+      publish(await runCloudResearch(userText, run.assistant, run.provider, run.model, history, signal))
     } else if (run.model.Modality === 'image') {
       const part = await runImageGeneration({ provider: run.provider, model: run.model, prompt: userText, signal })
       publish([part])
@@ -526,6 +526,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       void executeTurn({
         ...runBase,
         kind: 'cloud',
+        assistant: target.assistant,
         provider: target.provider,
         model: target.model,
       })

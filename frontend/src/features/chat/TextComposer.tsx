@@ -236,7 +236,7 @@ export function TextComposer({
             {window.go
               ? '云端检索仅支持 Web 浏览器版 · 仅支持纯文本'
               : cloudEnabled
-                ? '云端检索：发送前确认公开问题；仅外发查询与检索摘要，不外发聊天历史 · 将产生服务费用'
+                ? '云端检索：确认后将查询发往 TinyFish，并把查询、摘要、聊天历史与系统提示词交给当前模型 · 不含附件 · 将产生服务费用'
                 : '仅支持纯文本，图片/文件粘贴会被拒绝 · Enter 发送 / Shift+Enter 换行'}
           </span>
           {generating ? (

@@ -319,7 +319,7 @@ export function ChatWorkspace(): ReactElement {
         }
       >
         <div className="chat-cloud">
-          <p>仅将下面确认的问题发送到 TinyFish 检索服务；当前文本模型还会收到该问题和最多 5 条搜索摘要。不会附上聊天历史、系统提示词或附件。搜索与模型密钥均留在浏览器本地；服务会产生费用，仅可输入获准外发的公开问题。</p>
+          <p>仅将下面确认的问题发送到 TinyFish 检索服务；当前文本模型还会收到该问题、最多 5 条搜索摘要、聊天历史与系统提示词，与普通聊天的文本上下文一致。不会附上附件或图片。搜索与模型密钥均留在浏览器本地；服务会产生费用，仅可输入获准外发的公开问题。</p>
           <label className="chat-cloud__field">
             <span>公开查询（可编辑，最多 500 字）</span>
             <textarea

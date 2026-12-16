@@ -31,7 +31,8 @@ function buildSystemPrompt(systemPrompt: string): string | undefined {
 }
 
 // 历史只取 role=user/assistant 的纯文本（忽略图片、搜索片段），空文本消息直接跳过。
-function buildMessages(history: MessageDTO[], userText: string): ModelMessage[] {
+// 云端检索归纳复用同一构造，确保模型看到的聊天历史与普通聊天一致。
+export function buildMessages(history: MessageDTO[], userText: string): ModelMessage[] {
   const messages: ModelMessage[] = []
   for (const msg of history) {
     if (msg.Role !== 'user' && msg.Role !== 'assistant') continue

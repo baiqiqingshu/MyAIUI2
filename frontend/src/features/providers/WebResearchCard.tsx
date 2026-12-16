@@ -134,7 +134,7 @@ export function WebResearchCard() {
           ) : null}
         </div>
         <p className="proxy-card__hint">
-          使用当前助手绑定的文本模型归纳结果；查询与最多 5 条摘要会发往该模型，聊天历史不会发送。密钥不写入聊天记录或消息数据。
+          使用当前助手绑定的文本模型归纳结果；查询、最多 5 条摘要、聊天历史与系统提示词会发往该模型，不发送附件或图片。密钥不写入聊天记录或消息数据。
         </p>
         {loadError ? <div className="relay-card__error" role="alert">配置获取失败：{loadError}</div> : null}
         {error ? <div className="relay-card__error" role="alert">{error}</div> : null}
